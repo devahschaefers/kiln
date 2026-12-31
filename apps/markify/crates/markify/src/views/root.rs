@@ -260,7 +260,10 @@ impl Render for MarkifyApp {
         } else {
             let root = div().key_context(KEY_CONTEXT).track_focus(&self.focus);
             self.now_playing_actions(self.register_actions(root, cx), cx)
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.playlist_dialog_key(ev, window, cx)))
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    this.playlist_dialog_key(ev, window, cx);
+                    this.settings_key(ev, window, cx);
+                }))
         };
         root
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.key_let_go(ev, cx)))
@@ -572,6 +575,11 @@ impl MarkifyApp {
     /// no keys)
     pub fn queue_drawer(&self) -> bool {
         self.queue_open && !self.lyrics_open && self.frame().queue_over
+    }
+
+    /// Something lies over the page and has the keyboard
+    pub fn page_covered(&self, cx: &App) -> bool {
+        self.lyrics_open || self.now_playing_open(cx) || self.queue_drawer()
     }
 
     /// The width a page's content gets, in zoomed points

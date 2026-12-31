@@ -30,16 +30,18 @@ enum Asks {
     Delete { uri: String, name: String },
 }
 
-struct Field {
+/// A text field on a ground of its own (Settings has one too)
+pub struct Field {
     input: Entity<InputState>,
     caret: Entity<hearth::caret::Caret>,
-    /// What it held when the dialog opened (one line, whatever Spotify has)
+    /// What it held before anything was typed (one line, whatever Spotify has)
     was: String,
     _sub: Subscription,
 }
 
 impl Field {
-    fn new(placeholder: &'static str, value: &str, window: &mut Window, cx: &mut Context<MarkifyApp>) -> Field {
+    pub fn new(placeholder: impl Into<SharedString>, value: &str, window: &mut Window, cx: &mut Context<MarkifyApp>) -> Field {
+        let placeholder = placeholder.into();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
         let caret = hearth::caret::Caret::new(&input, cx);
@@ -49,15 +51,36 @@ impl Field {
         Field { input, caret, was, _sub: sub }
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().trim().to_string()
     }
 
-    fn focused(&self, window: &Window, cx: &App) -> bool {
+    pub fn was(&self) -> &str {
+        &self.was
+    }
+
+    /// Hold `value` from here on
+    pub fn fill(&mut self, value: &str, window: &mut Window, cx: &mut App) {
+        self.type_over(value, window, cx);
+        self.was = value.to_string();
+    }
+
+    pub fn type_over(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    pub fn focused(&self, window: &Window, cx: &App) -> bool {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    fn render(&self, id: &'static str, window: &Window, cx: &mut Context<MarkifyApp>) -> AnyElement {
+    pub fn render(&self, id: &'static str, window: &Window, cx: &mut Context<MarkifyApp>) -> AnyElement {
         let input = self.input.clone();
         div()
             .id(id)
@@ -108,10 +131,7 @@ impl MarkifyApp {
     fn open_playlist_dialog(&mut self, asks: Asks, fields: Option<[Field; 2]>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(window, cx);
         match &fields {
-            Some([name, _]) => name.input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            }),
+            Some([name, _]) => name.focus(window, cx),
             None => window.focus(&self.focus, cx),
         }
         self.playlist_dialog = Some(PlaylistDialog { asks, fields, cover: None, problem: None });

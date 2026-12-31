@@ -7,4 +7,5 @@ pub mod palette;
 pub mod playlist_dialog;
 pub mod recents;
 pub mod root;
+pub mod settings;
 pub mod states;

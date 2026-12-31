@@ -60,7 +60,7 @@ pub fn fixture_player(
     others: &[markify_core::model::Track],
     resolve: markify_core::connect::Resolve,
 ) -> Option<(Connect, markify_core::connect::player::MakeSpeaker)> {
-    use markify_core::connect::fake::{self, FakeSpotify, PHONE_ID, SOLOIST_ID};
+    use markify_core::connect::fake::{FakeSpeaker, FakeSpotify, PHONE_ID, SOLOIST_ID};
     use markify_core::connect::{link, Options};
     let (device, playing) = match mode {
         "playing" | "offline" | "episode" | "fixed" => (PHONE_ID, true),
@@ -112,7 +112,11 @@ pub fn fixture_player(
         fake.set_unreachable(true);
         c.wait_for(std::time::Duration::from_secs(5), |s| !s.online);
     }
-    Some((c, fake::speaker(SOLOIST_ID, 0.7)))
+    // Renamed, the speaker is gone for a moment, as Soloist is
+    let speaker = FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID);
+    speaker.state.lock().unwrap_or_else(|e| e.into_inner()).volume = 0.7;
+    speaker.comes_back_after(std::time::Duration::from_millis(1500));
+    Some((c, speaker.make()))
 }
 
 #[cfg(test)]

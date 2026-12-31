@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::views::pages::{liked_by, liked_context, liked_context_artist, CardTarget};
 use gpui_kit::*;
-use markify_core::player::Command;
+use markify_core::player::{Command, Rename};
 use markify_core::*;
 use std::rc::Rc;
 use std::time::Duration;
@@ -466,7 +466,11 @@ impl MarkifyApp {
     /// what's loaded isn't known yet, the player decides: it resumes what's
     /// loaded (on the phone, say), else starts what `resume` would.
     pub fn play_pause(&mut self, cx: &mut Context<Self>) {
-        if self.now.unknown {
+        let waits_for_rename = self.now.loading && matches!(self.now.rename, Some(Rename::UnderWay(_)));
+        if waits_for_rename {
+            // It takes the waiting song back; it never starts another
+            self.send(Command::Toggle);
+        } else if self.now.unknown {
             *self.held_back.borrow_mut() = Some(Vec::new());
             self.resume(cx);
             let held = self.held_back.borrow_mut().take().unwrap_or_default();

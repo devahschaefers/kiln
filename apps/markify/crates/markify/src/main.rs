@@ -85,10 +85,16 @@ fn main() {
             hearth::caret::show_in_inactive_windows(true);
         }
         app::bind_keys(cx);
-        // The app menu: Sign Out… (dimmed while there's nobody signed in),
-        // then the usual Hide and Quit
+        // The app menu: Settings…, Sign Out… (dimmed while there's nobody
+        // signed in), then the usual Hide and Quit
         shell::bind_app_menu_actions(cx);
-        cx.set_menus([shell::app_menu("Markify", [MenuItem::action("Sign Out…", keys::SignOut), MenuItem::separator()])]);
+        let own = [
+            MenuItem::action("Settings…", keys::OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Sign Out…", keys::SignOut),
+            MenuItem::separator(),
+        ];
+        cx.set_menus([shell::app_menu("Markify", own)]);
         shell::quit_when_last_window_closes(cx);
 
         dev::apply_zoom();

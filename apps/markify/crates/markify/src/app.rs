@@ -42,6 +42,8 @@ pub enum Route {
     ArtistLiked(String),
     /// What playback needs before it can start
     Setup,
+    /// Opened with [`MarkifyApp::open_settings`], which readies its fields
+    Settings,
 }
 
 pub enum Page {
@@ -209,6 +211,8 @@ pub struct MarkifyApp {
     pub writes: crate::playlist_edits::Writes,
     /// "New playlist", "Edit details" or "Delete" over the window
     pub playlist_dialog: Option<crate::views::playlist_dialog::PlaylistDialog>,
+    /// The Settings page, once opened
+    pub settings: Option<crate::views::settings::Settings>,
     /// The local library mirror and its background sync (live runs)
     pub mirror: Option<crate::mirror::Mirror>,
     pub sync: Option<SyncRun>,
@@ -441,6 +445,7 @@ impl MarkifyApp {
             folders: crate::folders::OpenFolders::load(crate::folders::store_path()),
             writes: Default::default(),
             playlist_dialog: None,
+            settings: None,
             mirror,
             sync: None,
             sync_status: None,
@@ -956,7 +961,7 @@ impl MarkifyApp {
             }
         }
         let load: Option<Task<anyhow::Result<Loaded>>> = match self.route.clone() {
-            Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup => None,
+            Route::Home | Route::Search | Route::LibrarySearch | Route::Library(_) | Route::Setup | Route::Settings => None,
             Route::Album(uri) => Some(cx.background_executor().spawn(async move { source.album(&uri).map(Loaded::Album) })),
             // One Spotify hasn't named yet: what's shown of it is all there is
             Route::Playlist(uri) if crate::playlist_edits::being_made(&uri) => {

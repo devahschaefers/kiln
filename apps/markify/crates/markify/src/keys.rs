@@ -25,6 +25,7 @@
 //! | ⇧⌘F | search your library |
 //! | / | filter the library |
 //! | ⌘N | new playlist |
+//! | ⌘, | Settings (again: on to its field) |
 //! | ⌘J | go to the playing song in its album or playlist |
 //! | ⌘S | save the playing song to Liked Songs, or remove it |
 //! | ⌘1 ⌘2 ⌘3 | home / search / library (the sidebar's order); ⌘L library |
@@ -87,6 +88,7 @@ gpui_kit::actions!(
         SidebarDown,
         LikePlaying,
         NewPlaylist,
+        OpenSettings,
     ]
 );
 
@@ -214,6 +216,7 @@ pub(crate) enum Field {
     Search,
     LibrarySearch,
     LibraryFilter,
+    Settings,
 }
 
 /// Whether a field is on screen (and so may keep the keyboard)
@@ -223,6 +226,7 @@ pub(crate) fn field_shown(field: Field, route: &Route, covered: bool) -> bool {
             Field::Search => *route == Route::Search,
             Field::LibrarySearch => *route == Route::LibrarySearch,
             Field::LibraryFilter => matches!(route, Route::Library(_)),
+            Field::Settings => *route == Route::Settings,
         }
 }
 
@@ -252,6 +256,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-j", RevealPlaying, k),
         KeyBinding::new("cmd-s", LikePlaying, k),
         KeyBinding::new("cmd-n", NewPlaylist, k),
+        KeyBinding::new("cmd-,", OpenSettings, k),
         KeyBinding::new("cmd-1", GoHome, k),
         // The sidebar's order: Home, Search, Library
         KeyBinding::new("cmd-2", FocusSearch, k),
@@ -396,18 +401,21 @@ impl MarkifyApp {
             || self.palette.as_ref().is_some_and(|p| p.input.read(cx).focus_handle(cx).is_focused(window))
             || self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window)
             || self.playlist_dialog.as_ref().is_some_and(|d| d.typing(window, cx))
+            || self.settings.as_ref().is_some_and(|s| s.typing(window, cx))
     }
 
     /// A field that isn't on screen keeps the keyboard in gpui: lyrics or
     /// Now Playing over Search, or a page change away from it, would leave
     /// keys typing into it (and the app's keys dead). Hand it back.
     pub fn drop_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.lyrics_open || self.now_playing_open(cx) || self.queue_drawer();
+        let covered = self.page_covered(cx);
         let search = self.search.input.read(cx).focus_handle(cx).is_focused(window);
         let lib_search = self.lib_search.input.read(cx).focus_handle(cx).is_focused(window);
         let filter = self.lib_view.filter.read(cx).focus_handle(cx).is_focused(window);
+        let settings = self.settings.as_ref().is_some_and(|s| s.typing(window, cx));
         let shown = |field| field_shown(field, &self.route, covered);
-        if (search && !shown(Field::Search)) || (lib_search && !shown(Field::LibrarySearch)) || (filter && !shown(Field::LibraryFilter)) {
+        if (settings && !shown(Field::Settings))
+            || (search && !shown(Field::Search)) || (lib_search && !shown(Field::LibrarySearch)) || (filter && !shown(Field::LibraryFilter)) {
             window.focus(&self.focus, cx);
         }
     }
@@ -567,6 +575,13 @@ impl MarkifyApp {
             }
             this.close_overlays(w, cx);
             this.focus_library_search(w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
+            if this.menu_holds(w, cx) {
+                return;
+            }
+            this.close_overlays(w, cx);
+            this.open_settings(w, cx)
         }))
         .on_action(cx.listener(|this, _: &GoHome, w, cx| {
             if this.menu_holds(w, cx) {
@@ -1185,6 +1200,9 @@ mod tests {
         assert!(!field_shown(Field::LibrarySearch, &Route::Library(LibraryTab::Playlists), false), "⌘[ from Library Search");
         assert!(!field_shown(Field::Search, &Route::LibrarySearch, false), "the two searches are separate fields");
         assert!(!field_shown(Field::LibraryFilter, &Route::LibrarySearch, false));
+        assert!(field_shown(Field::Settings, &Route::Settings, false));
+        assert!(!field_shown(Field::Settings, &Route::Settings, true), "lyrics over Settings");
+        assert!(!field_shown(Field::Settings, &Route::Home, false), "⌘[ from Settings");
     }
 
     #[test]

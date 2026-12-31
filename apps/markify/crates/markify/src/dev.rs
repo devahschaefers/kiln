@@ -10,7 +10,7 @@
 //!   `library[:playlists|albums|artists]`,
 //!   `album:<n>`, `playlist:<n>`, `artist:<n>` (nth in the library),
 //!   `artistliked:<n>` (that artist's liked songs, as their card opens them),
-//!   `liked`, `mix:<n>`, `setup` (Set up playback), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
+//!   `liked`, `mix:<n>`, `setup` (Set up playback), `settings[:<name>]` (Settings, with that name typed for this Mac), `savename` (saved, as ↩ does), `renamenow` (its "Rename now"), `dragpreview` (the selection's drag ghost, drawn in place), `playlistdrag:<i>` / `playlistdrop:<i>` / `playlistdropfront:<i>` / `playlistdropsecond:<i>` (a sidebar playlist's drag ghost; dropped on the queue panel, its first row or its second), `likeddrop` (Liked Songs dropped on the queue), `liblist`, `libsort:<az|creator|year>`,
 //!   `libfilter:<text>`, `play` (play the page's songs from the first),
 //!   `play:<n>` (from row n), `pause`, `select:<n>`, `queue` (open the queue
 //!   panel), `next:<n>` / `last:<n>` (queue the page's first n songs to the
@@ -145,6 +145,16 @@ impl DevApp for MarkifyApp {
         match name {
             "home" => self.navigate(Route::Home, cx),
             "setup" => self.navigate(Route::Setup, cx),
+            // The Settings page; settings:<name> types a name there
+            "settings" => {
+                self.open_settings(window, cx);
+                if !arg.is_empty() {
+                    self.type_speaker_name(arg, window, cx);
+                }
+            }
+            // Save what settings:<name> typed, as ↩ does; then "Rename now"
+            "savename" => self.save_speaker_name(window, cx),
+            "renamenow" => self.rename_speaker_now(cx),
             "dragpreview" => {
                 // What dragging the selection looks like (drags can't be shot)
                 let tracks = self.selected_tracks();

@@ -305,6 +305,7 @@ impl MarkifyApp {
             (Page::Static, Route::LibrarySearch) => self.render_search(SearchScope::Library, cx),
             (Page::Static, Route::Library(tab)) => self.render_library(tab, window, cx),
             (Page::Static, Route::Setup) => self.render_setup(cx),
+            (Page::Static, Route::Settings) => self.render_settings(window, cx),
             (Page::Static, _) => self.render_home(cx),
         }
     }

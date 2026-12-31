@@ -58,9 +58,10 @@ use markify_core::engine;
 use markify_core::connect::player::MakeSpeaker;
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
 use markify_core::session::{Session, SessionConfig};
+use markify_core::soloist::{KeptSpeakerName, SpeakerName};
 use markify_core::source::{PlaylistEdit, PlaylistRow};
 use markify_core::{fixture::Fixture, Source, Track};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,6 +142,20 @@ pub fn account_dirs() -> Option<Dirs> {
     (!cfg!(test)).then(Dirs::real)
 }
 
+/// Where this run keeps the name this Mac has in Spotify. Fixture runs and
+/// tests start with a made-up default and never touch the owner's.
+pub fn kept_speaker_name() -> KeptSpeakerName {
+    if !fixture_requested() && !cfg!(test) {
+        return KeptSpeakerName::of_this_computer();
+    }
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let throwaway = || std::env::temp_dir().join(format!("markify-fixture-name-{}-{run}", std::process::id()));
+    let support = account_dirs().map_or_else(throwaway, |dirs| dirs.support);
+    let default = SpeakerName::new(markify_core::connect::fake::SPEAKER_NAME).unwrap_or_default();
+    KeptSpeakerName::within(&support, default)
+}
+
 /// What this run starts as: also after signing in again
 pub fn start() -> Start {
     if let Some(dirs) = account_dirs() {
@@ -174,15 +189,7 @@ pub fn start() -> Start {
             Some("setup") => example_setup(),
             _ => Playback::Ready,
         };
-        let connect = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| {
-            let album = fixture_remote_album(source.as_ref())?;
-            let others = fixture_others(source.as_ref(), &album);
-            crate::elsewhere::fixture_player(&mode, &album, &others, fixture_resolve(source.clone()))
-        });
-        let player = match connect {
-            Some((connect, speaker)) => PlayerKind::Connect { connect, speaker: Some(speaker) },
-            None => PlayerKind::simulated(),
-        };
+        let player = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| fixture_connect_player(&mode, source.clone())).unwrap_or_else(PlayerKind::simulated);
         // Nothing real to close; the folder is a throwaway one, or nowhere
         let dirs = account_dirs().unwrap_or_else(|| Dirs::within(&std::env::temp_dir().join(format!("markify-fixture-account-{}", std::process::id()))));
         let account = Some(Account { dirs, close: Box::new(|| {}) });
@@ -238,6 +245,15 @@ fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mi
 #[cfg(not(feature = "screenshots"))]
 fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mirror::Mirror>) {
     (source, None)
+}
+
+/// Spotify Connect over a pretend Spotify, as `mode` says
+/// (`crate::elsewhere::fixture_player`)
+pub fn fixture_connect_player(mode: &str, source: Arc<dyn Source>) -> Option<PlayerKind> {
+    let album = fixture_remote_album(source.as_ref())?;
+    let others = fixture_others(source.as_ref(), &album);
+    let (connect, speaker) = crate::elsewhere::fixture_player(mode, &album, &others, fixture_resolve(source))?;
+    Some(PlayerKind::Connect { connect, speaker: Some(speaker) })
 }
 
 /// No sign-in on this Mac (yet, or any more)
@@ -375,7 +391,7 @@ fn fixture_resolve(source: Arc<dyn Source>) -> markify_core::connect::Resolve {
 
 /// What playback needs at launch, from this Mac alone (Soloist's binary,
 /// the Keychain, the pairing note): no network. The engine check refines it.
-fn live_setup() -> Playback {
+pub fn live_setup() -> Playback {
     playback_for(&engine::decide(engine::SoloistSetup::read()))
 }
 

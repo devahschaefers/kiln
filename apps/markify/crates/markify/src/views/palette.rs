@@ -349,6 +349,17 @@ impl MarkifyApp {
             track: None,
             run: Rc::new(|this, w, cx| this.focus_search(w, cx)),
         });
+        out.push(PaletteItem {
+            kind: "Page",
+            icon: "icons/settings-2.svg",
+            title: "Settings".into(),
+            subtitle: None,
+            hint: Some("⌘,"),
+            art: None,
+            route: None,
+            track: None,
+            run: Rc::new(|this, w, cx| this.open_settings(w, cx)),
+        });
 
         let collection = |kind: &'static str, title: String, subtitle: Option<String>, art: Option<Art>, route: Route| {
             let r = route.clone();

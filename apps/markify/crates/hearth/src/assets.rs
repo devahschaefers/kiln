@@ -52,6 +52,7 @@ const OWN: Own = &[
     ("icons/repeat-1.svg", include_bytes!("../assets/icons/repeat-1.svg")),
     ("icons/repeat.svg", include_bytes!("../assets/icons/repeat.svg")),
     ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    ("icons/settings-2.svg", include_bytes!("../assets/icons/settings-2.svg")),
     ("icons/shuffle.svg", include_bytes!("../assets/icons/shuffle.svg")),
     ("icons/smartphone.svg", include_bytes!("../assets/icons/smartphone.svg")),
     ("icons/speaker.svg", include_bytes!("../assets/icons/speaker.svg")),
