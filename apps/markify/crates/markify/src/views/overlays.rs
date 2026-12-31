@@ -146,6 +146,10 @@ impl MarkifyApp {
         let menu = self.context_menu.as_ref()?;
         let max_h = self.viewport.height - gpui_kit::px(2. * MENU_MARGIN);
         let mut panel = context_menu(menu.position, max_h);
+        // Choices can be names (the devices): the menu widens to show them whole
+        if menu.entries.iter().any(|e| matches!(e, MenuEntry::Choice(..))) {
+            panel = panel.w_auto().min_w(px(MENU_WIDTH)).max_w(px(MENU_WIDEST));
+        }
         let keyed = menu.selected;
         for (i, entry) in menu.entries.iter().enumerate() {
             let on = keyed == Some(i);
@@ -219,7 +223,7 @@ impl MarkifyApp {
                         .when(on, |d| d.bg(c(HOVER_STRONG)))
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.menu_hovered(i, *hovered, cx)))
                         .child(div().flex_none().w(px(16.)).when(*chosen, |d| d.child(check())))
-                        .child(div().flex_1().child(label.clone())),
+                        .child(div().flex_auto().min_w_0().truncate().child(label.clone())),
                     )
                 }
             };
@@ -235,6 +239,9 @@ const MENU_ITEM: f32 = 38.;
 const MENU_DIVIDER: f32 = 17.;
 const MENU_PAD: f32 = 18.;
 const MENU_MARGIN: f32 = 8.;
+/// A menu's usual width (the theme's), and the most one of names grows to
+const MENU_WIDTH: f32 = 220.;
+const MENU_WIDEST: f32 = 480.;
 
 /// What a drag of page rows looks like under the cursor
 pub struct DragPreview {
