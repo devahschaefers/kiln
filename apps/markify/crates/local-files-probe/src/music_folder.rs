@@ -7,7 +7,7 @@
 //! file (escapes, rounding), so the match is made here, and the player is
 //! then given librespot's string for the file.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use markify_core::api::metadata::local_track;
 use std::path::{Path, PathBuf};
 use symphonia::core::formats::FormatOptions;
@@ -37,12 +37,21 @@ pub struct MusicFile {
     pub unplayable: Option<String>,
 }
 
+/// Where Spotify's URI and the file's tags part
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// "artist", "album", "title", "length" or "escaping"
+    pub part: &'static str,
+    /// With both versions, so it has names in it
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileMatch<'a> {
     /// Spotify's URI is librespot's, to the letter
     Exact(&'a MusicFile),
     /// The same song by its tags; `differences` says where the URIs part
-    ByTags { file: &'a MusicFile, differences: Vec<String> },
+    ByTags { file: &'a MusicFile, differences: Vec<Difference> },
     /// Several files fit; the probe doesn't guess
     Ambiguous(Vec<&'a MusicFile>),
     Missing,
@@ -59,7 +68,7 @@ impl<'a> FileMatch<'a> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MusicFolder {
     pub root: PathBuf,
     pub files: Vec<MusicFile>,
@@ -74,7 +83,9 @@ impl MusicFolder {
             return Err(anyhow!("{} isn't a folder", root.display()));
         }
         let mut folder = MusicFolder { root: root.to_path_buf(), ..Default::default() };
-        folder.visit(root)?;
+        folder.visit(root).with_context(|| {
+            format!("reading {} (macOS may be blocking Terminal: System Settings, Privacy & Security, Files and Folders)", root.display())
+        })?;
         folder.files.sort_by(|a, b| a.path.cmp(&b.path));
         folder.left_out.sort();
         Ok(folder)
@@ -84,16 +95,25 @@ impl MusicFolder {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            // Links aren't followed: one that points at a parent never ends
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+            // No link is followed, to a folder or a file: it could lead out
+            // of the chosen folder, or round in circles
+            if entry.file_type()?.is_symlink() {
+                if extension.is_empty() || INDEXED_BY_LIBRESPOT.contains(&extension.as_str()) {
+                    self.left_out.push((path, "it's a link; choose the folder it leads to instead".into()));
+                }
+                continue;
+            }
             if entry.file_type()?.is_dir() {
                 if let Err(e) = self.visit(&path) {
                     self.left_out.push((path, format!("the folder can't be read: {e}")));
                 }
                 continue;
             }
-            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
             if INDEXED_BY_LIBRESPOT.contains(&extension.as_str()) {
-                match read_file(&path, &extension) {
+                // A damaged file can crash the tag reader; it shouldn't end the run
+                let read = std::panic::catch_unwind(|| read_file(&path, &extension)).unwrap_or_else(|_| Err(anyhow!("reading it crashed the tag reader")));
+                match read {
                     Ok(file) => self.files.push(file),
                     Err(e) => self.left_out.push((path, format!("{e:#}"))),
                 }
@@ -121,7 +141,7 @@ impl MusicFolder {
             .iter()
             .filter(|f| {
                 same_text(&f.title, &wanted.name)
-                    && same_text_or_untagged(&f.artist, &artist)
+                    && shares_an_artist(&f.artist, &artist)
                     && same_text_or_untagged(&f.album, &wanted.album.name)
                     && f.seconds.abs_diff(seconds) <= LENGTH_TOLERANCE_S
             })
@@ -130,24 +150,37 @@ impl MusicFolder {
             [] => FileMatch::Missing,
             [file] => {
                 let mut differences = Vec::new();
-                for (what, theirs, ours) in
+                for (part, theirs, ours) in
                     [("artist", &artist, &file.artist), ("album", &wanted.album.name, &file.album), ("title", &wanted.name, &file.title)]
                 {
                     if theirs != ours {
-                        differences.push(format!("{what}: Spotify has {theirs:?}, the file {ours:?}"));
+                        differences.push(Difference { part, detail: format!("{part}: Spotify has {theirs:?}, the file {ours:?}") });
                     }
                 }
                 if seconds != file.seconds {
-                    differences.push(format!("length: Spotify has {seconds} s, the file {} s", file.seconds));
+                    differences.push(Difference { part: "length", detail: format!("length: Spotify has {seconds} s, the file {} s", file.seconds) });
                 }
                 if differences.is_empty() {
-                    differences.push("only the escaping".into());
+                    differences.push(Difference { part: "escaping", detail: "only the escaping".into() });
                 }
                 FileMatch::ByTags { file, differences }
             }
             _ => FileMatch::Ambiguous(fits),
         }
     }
+
+    /// For a missing match: the files with that title, and what's wrong with them
+    pub fn same_title(&self, spotify_uri: &str) -> Vec<String> {
+        let Some(wanted) = local_track(spotify_uri) else { return Vec::new() };
+        let same = self.files.iter().filter(|f| same_text(&f.title, &wanted.name));
+        same.take(3).map(|f| format!("{} has the title, but is by {:?}, on {:?}, {} s long", f.path.display(), f.artist, f.album, f.seconds)).collect()
+    }
+}
+
+/// Files with several artists: Spotify may name one, or all in one string
+fn shares_an_artist(a: &str, b: &str) -> bool {
+    let names = |s: &str| s.split([',', ';', '/', '&']).map(str::to_string).filter(|n| !n.trim().is_empty()).collect::<Vec<_>>();
+    same_text_or_untagged(a, b) || names(a).iter().any(|a| names(b).iter().any(|b| same_text(a, b)))
 }
 
 /// Equal but for case, spacing and how accents are composed
@@ -179,7 +212,9 @@ fn read_file(path: &Path, extension: &str) -> Result<MusicFile> {
         metadata.skip_to_latest();
         metadata.current().map(|m| m.tags().to_vec()).ok_or_else(|| anyhow!("it has no tags, and librespot indexes by tags"))?
     };
-    let tag = |key: StandardTagKey| tags.iter().rev().find(|t| t.std_key == Some(key)).map(|t| t.value.to_string()).unwrap_or_default();
+    let all = |key: StandardTagKey| tags.iter().filter(move |t| t.std_key == Some(key)).map(|t| t.value.to_string());
+    // librespot takes the last of each
+    let tag = |key: StandardTagKey| all(key).next_back().unwrap_or_default();
     let audio = &probed.format.default_track().ok_or_else(|| anyhow!("it has no audio"))?.codec_params;
     let (Some(time_base), Some(frames)) = (audio.time_base, audio.n_frames) else { return Err(anyhow!("its length can't be read")) };
     let seconds = time_base.calc_time(frames).seconds;
@@ -197,7 +232,7 @@ fn read_file(path: &Path, extension: &str) -> Result<MusicFile> {
     Ok(MusicFile {
         path: path.to_path_buf(),
         librespot_uri: format!("spotify:local:{}:{}:{}:{seconds}", escaped(&artist), escaped(&album), escaped(&title)),
-        artist,
+        artist: all(StandardTagKey::Artist).collect::<Vec<_>>().join("; "),
         album,
         title,
         seconds,

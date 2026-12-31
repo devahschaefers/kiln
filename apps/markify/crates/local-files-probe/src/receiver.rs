@@ -6,6 +6,7 @@
 //! It plays one local file at a time. Everything else (catalogue songs,
 //! skipping, queues, shuffle) is refused, and said so.
 
+use crate::findings::FileStatus;
 use crate::handoff::{Handoff, NamedBy};
 use crate::music_folder::{FileMatch, MusicFile, MusicFolder};
 use librespot_core::dealer::protocol::{Command, Request};
@@ -29,17 +30,19 @@ pub struct Outcome {
     pub action: Option<PlayerAction>,
     /// The song the command handed over, playable here or not
     pub handoff: Option<Handoff>,
+    /// Whether that song's file is here
+    pub file: FileStatus,
     /// What happened, in words, for the evidence
     pub account: String,
 }
 
 impl Outcome {
     fn refused(account: impl Into<String>) -> Outcome {
-        Outcome { accepted: false, action: None, handoff: None, account: account.into() }
+        Outcome { accepted: false, action: None, handoff: None, file: FileStatus::NotLookedFor, account: account.into() }
     }
 
     fn done(action: PlayerAction, account: impl Into<String>) -> Outcome {
-        Outcome { accepted: true, action: Some(action), handoff: None, account: account.into() }
+        Outcome { accepted: true, action: Some(action), ..Outcome::refused(account) }
     }
 }
 
@@ -60,11 +63,6 @@ impl Receiver {
 
     pub fn is_active(&self) -> bool {
         self.playing.is_some()
-    }
-
-    /// When playback came here, while it's still here
-    pub fn active_since_ms(&self) -> Option<i64> {
-        self.is_active().then_some(self.started_playing_at)
     }
 
     pub fn receive(&mut self, request: Request, now_ms: i64) -> Outcome {
@@ -88,22 +86,28 @@ impl Receiver {
 
     fn take_over(&mut self, handoff: Option<Handoff>, command: &str, now_ms: i64) -> Outcome {
         let Some(handoff) = handoff else { return Outcome::refused(format!("a {command} came that names no song")) };
-        let refused = |why: String| Outcome { handoff: Some(handoff.clone()), ..Outcome::refused(format!("a {command} came: {why}")) };
+        let refused_with = |file: FileStatus, why: String| Outcome { handoff: Some(handoff.clone()), file, ..Outcome::refused(format!("a {command} came: {why}")) };
+        let refused = |why: String| refused_with(FileStatus::NotLookedFor, why);
         if !handoff.is_local_file() {
             return refused("its song isn't a local file, and the probe plays nothing else".into());
         }
         let Some(music) = &self.music else { return refused("a local file. No --music folder was given, so it wasn't looked for".into()) };
         let found = music.find(&handoff.song_uri);
-        let how = match &found {
-            FileMatch::Exact(_) => "its URI is the file's to the letter".to_string(),
-            FileMatch::ByTags { differences, .. } => format!("matched by tags ({})", differences.join("; ")),
-            FileMatch::Ambiguous(files) => return refused(format!("a local file, and {} files here fit it", files.len())),
-            FileMatch::Missing => return refused("a local file, and no file here fits it".into()),
-            FileMatch::NotALocalUri => return refused("a local file whose URI can't be read".into()),
+        let (file, status, how) = match found {
+            FileMatch::Exact(file) => (file.clone(), FileStatus::Exact, "its URI is the file's to the letter".to_string()),
+            FileMatch::ByTags { file, differences } => {
+                let details = differences.iter().map(|d| d.detail.as_str()).collect::<Vec<_>>().join("; ");
+                (file.clone(), FileStatus::ByTags(differences.iter().map(|d| d.part).collect()), format!("matched by tags ({details})"))
+            }
+            FileMatch::Ambiguous(files) => return refused_with(FileStatus::Ambiguous, format!("a local file, and {} files here fit it", files.len())),
+            FileMatch::Missing => {
+                let near = music.same_title(&handoff.song_uri).iter().map(|n| format!(". {n}")).collect::<String>();
+                return refused_with(FileStatus::Missing, format!("a local file, and no file here fits it{near}"));
+            }
+            FileMatch::NotALocalUri => return refused_with(FileStatus::Missing, "a local file whose URI can't be read".into()),
         };
-        let Some(file) = found.file().cloned() else { return refused("no file".into()) };
         if let Some(why) = &file.unplayable {
-            return refused(format!("the file is here ({how}), but {why}"));
+            return refused_with(FileStatus::Unplayable, format!("the file is here ({how}), but {why}"));
         }
         // A song that ran out on the way starts at its last moment
         let position_ms = handoff.position_ms.min((file.seconds * 1000).saturating_sub(1) as u32);
@@ -111,7 +115,7 @@ impl Receiver {
         self.started_playing_at = now_ms;
         let account = format!("a {command} came: {} is here; {how}", file.path.display());
         let action = PlayerAction::Load { file, position_ms, paused: handoff.paused };
-        Outcome { handoff: Some(handoff), ..Outcome::done(action, account) }
+        Outcome { handoff: Some(handoff), file: status, ..Outcome::done(action, account) }
     }
 
     fn state_for(&self, handoff: &Handoff, file: &MusicFile, position_ms: u32, now_ms: i64) -> PlayerState {

@@ -1,0 +1,28 @@
+#!/bin/bash
+# The owner's test of handing a local file from Spotify to another device
+# (crates/local-files-probe/README.md). Touches the owner's Spotify account,
+# after asking, so only a person at a terminal can run it. Silent.
+#
+#   script/test-local-files            the guided test
+#   script/test-local-files --build    build the probe again first
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Dev/.kiln-target/markify}"
+probe="$CARGO_TARGET_DIR/debug/local-files-probe"
+
+build=no
+case "${1:-}" in
+  "") ;;
+  --build) build=yes ;;
+  *) echo "usage: script/test-local-files [--build]" >&2; exit 2 ;;
+esac
+if [[ ! -t 0 || ! -t 1 ]]; then
+  echo "only a person at a terminal can run this" >&2
+  exit 1
+fi
+if [[ $build == yes || ! -x $probe ]]; then
+  # The settings every build in the shared target uses (AGENTS.md)
+  CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_BUILD_JOBS=3 \
+    nice -n 5 cargo build -p local-files-probe
+fi
+exec "$probe" guide

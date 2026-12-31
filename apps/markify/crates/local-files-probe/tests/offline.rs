@@ -14,14 +14,15 @@ use librespot_protocol::connect as pb;
 use librespot_protocol::playlist4_external::{Item, SelectedListContent};
 use local_files_probe::announcement::{device_id, device_info, Variant, LOCAL_FILES};
 use local_files_probe::cluster_facts;
-use local_files_probe::evidence::{Findings, RowSeen};
+use local_files_probe::findings::{conclusions, report, FileStatus, Findings, ReceivedSong, RowSeen};
 use local_files_probe::handoff::{NamedBy, PlayedFrom};
-use local_files_probe::music_folder::{FileMatch, MusicFolder};
+use local_files_probe::music_folder::{FileMatch, MusicFile, MusicFolder};
 use local_files_probe::receiver::{PlayerAction, Receiver};
 use local_files_probe::silent_player::SilentPlayer;
 use markify_core::connect::cluster::Cluster;
 use protobuf::{Message, MessageField};
 use serde_json::json;
+use std::path::PathBuf;
 use std::time::Duration;
 
 const TAPE: &str = "spotify:local:The+Fixtures:Home+Tape:Caf%C3%A9+Song:8";
@@ -51,17 +52,23 @@ async fn a_playlists_local_song_is_handed_over_found_and_decoded() {
     let Some(PlayerAction::Load { file, position_ms, paused }) = outcome.action else { panic!("no file to load") };
     assert_eq!((file.path.as_path(), position_ms, paused), (path.as_path(), 2_500, false), "half a second passed on the way");
 
+    let (played, decoded) = decode_to_the_end(&file, position_ms).await;
+    assert_eq!(played, path.canonicalize().unwrap(), "librespot opened the file the match chose");
+    assert!((5.0..6.5).contains(&decoded), "8.2 s less the first 2.5, not {decoded}");
+}
+
+/// The file librespot opened, and how many seconds came out of it
+async fn decode_to_the_end(file: &MusicFile, position_ms: u32) -> (PathBuf, f64) {
     // An unconnected session: nothing is signed in and nothing is sent
-    let player = SilentPlayer::new(Session::new(SessionConfig::default(), None), dir.path());
+    let player = SilentPlayer::start(Session::new(SessionConfig::default(), None), file, position_ms, false).unwrap();
     let mut events = player.events();
-    player.load(&file, position_ms, paused).unwrap();
     let mut played = None;
     let ended = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(event) = events.recv().await {
             match event {
                 PlayerEvent::TrackChanged { audio_item } => {
                     if let UniqueFields::Local { path, .. } = audio_item.unique_fields {
-                        played = Some(path);
+                        played = Some(path.canonicalize().unwrap());
                     }
                 }
                 PlayerEvent::EndOfTrack { .. } => return true,
@@ -73,10 +80,35 @@ async fn a_playlists_local_song_is_handed_over_found_and_decoded() {
     })
     .await
     .expect("it never ended");
-    assert!(ended, "librespot couldn't open the file its own index should have");
-    assert_eq!(played, Some(path), "librespot opened the same file the match chose");
-    let decoded = player.decoded_seconds();
-    assert!((5.0..6.5).contains(&decoded), "8.2 s less the first 2.5, not {decoded}");
+    assert!(ended, "librespot couldn't open the file");
+    (played.expect("no track"), player.decoded_seconds())
+}
+
+/// librespot's own index follows links to folders: out of the chosen folder,
+/// round in circles, and to other files with the same tags
+#[tokio::test(flavor = "multi_thread")]
+async fn links_in_the_folder_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let chosen = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let tags = || Tags { artist: "The Fixtures", album: "Home Tape", title: "Short" };
+    let inside = write_mp3(&chosen.path().join("tapes/short.mp3"), Some(tags()), 2.2);
+    // The same song to the letter, elsewhere
+    let twin = write_mp3(&outside.path().join("twin.mp3"), Some(tags()), 2.2);
+    write_mp3(&outside.path().join("secret.mp3"), Some(Tags { artist: "", album: "", title: "Outside" }), 2.2);
+    symlink(chosen.path(), chosen.path().join("tapes/round")).unwrap();
+    symlink(outside.path(), chosen.path().join("away")).unwrap();
+    symlink(&twin, chosen.path().join("twin.mp3")).unwrap();
+
+    let music = MusicFolder::read(chosen.path()).unwrap();
+    assert_eq!(music.files.iter().map(|f| f.path.as_path()).collect::<Vec<_>>(), [inside.as_path()]);
+    assert_eq!(music.left_out.len(), 3);
+    assert!(music.left_out.iter().all(|(_, why)| why.contains("choose the folder it leads to")));
+    let found = music.find("spotify:local:The+Fixtures:Home+Tape:Short:2");
+    let (played, decoded) = decode_to_the_end(found.file().unwrap(), 0).await;
+    assert_eq!(played, inside.canonicalize().unwrap());
+    assert!(decoded > 1.);
+    assert!(inside.is_file() && twin.is_file(), "only the player's link to it is gone");
 }
 
 /// The published state, read back by Markify's own cluster parser
@@ -299,13 +331,113 @@ fn a_cluster_tells_what_each_device_takes_and_whats_restricted() {
     assert_eq!(cluster_facts::local_song_elsewhere(&cluster, &own_id), None, "a leftover state isn't playing");
 }
 
-/// The summary never claims what the run didn't see
+/// A playlist with both kinds: only the song playing counts, and a
+/// catalogue song that's refused leaves the local one playing
+#[test]
+fn in_a_mixed_playlist_the_song_playing_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    home_tape(dir.path());
+    let catalogue = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+    let gone = "spotify:local:Gone::Lost%20Song:100";
+    let handed = |current: &str, uid: &str| {
+        let mut state = transfer_state(PLAYLIST, song(current, uid), 0, false);
+        let page = librespot_protocol::context_page::ContextPage {
+            tracks: vec![song(catalogue, "1"), song(TAPE, "2"), song(gone, "3"), song(TAPE, "4")],
+            ..Default::default()
+        };
+        state.current_session.as_mut().unwrap().context.as_mut().unwrap().pages.push(page);
+        transfer_request(&state)
+    };
+    let mut receiver = receiver(dir.path());
+
+    let outcome = receiver.receive(handed(catalogue, "1"), NOW_MS);
+    assert!(!outcome.accepted && !outcome.handoff.unwrap().is_local_file());
+    assert!(!receiver.is_active());
+
+    let outcome = receiver.receive(handed(TAPE, "4"), NOW_MS);
+    assert!(outcome.accepted);
+    assert_eq!((outcome.handoff.unwrap().song_uid.as_str(), outcome.file), ("4", FileStatus::Exact), "the second copy in the playlist");
+
+    let skip = play_request(json!({ "uri": PLAYLIST }), json!({ "skip_to": { "track_uri": catalogue, "track_uid": "1" } }));
+    assert!(!receiver.receive(skip, NOW_MS).accepted);
+    let outcome = receiver.receive(handed(gone, "3"), NOW_MS);
+    assert_eq!((outcome.accepted, outcome.file), (false, FileStatus::Missing));
+    let state = receiver.put_state(pb::PutStateReason::PLAYER_STATE_CHANGED, NOW_MS);
+    let track = state.device.player_state.track.clone().unwrap();
+    assert_eq!((track.uri.as_str(), track.uid.as_str(), state.is_active), (TAPE, "4", true));
+}
+
+#[test]
+fn one_of_several_artists_is_enough() {
+    let dir = tempfile::tempdir().unwrap();
+    write_mp3(&dir.path().join("duet.mp3"), Some(Tags { artist: "The Fixtures; Someone", album: "Duets", title: "Both" }), 3.);
+    let music = MusicFolder::read(dir.path()).unwrap();
+    for artist in ["The+Fixtures", "Someone%2C+The+Fixtures"] {
+        let found = music.find(&format!("spotify:local:{artist}:Duets:Both:3"));
+        assert!(matches!(&found, FileMatch::ByTags { differences, .. } if differences.iter().any(|d| d.part == "artist")), "{found:?}");
+    }
+    let other = "spotify:local:Nobody:Duets:Both:3";
+    assert_eq!(music.find(other), FileMatch::Missing);
+    assert!(music.same_title(other)[0].contains("The Fixtures; Someone"), "the log says what nearly fit");
+}
+
+fn received(uri: &str, file: FileStatus, decoded_seconds: f64) -> ReceivedSong {
+    let dir = tempfile::tempdir().unwrap();
+    let handoff = receiver(dir.path()).receive(transfer_request(&transfer_state(PLAYLIST, song(uri, "secret-uid"), 0, false)), NOW_MS).handoff.unwrap();
+    ReceivedSong { decoded_seconds, ..ReceivedSong::new(handoff, file) }
+}
+
+/// Spotify's half (it sent the song) is never taken for this Mac's (it played)
+#[test]
+fn receiving_a_song_isnt_decoding_it() {
+    let told = |song| conclusions(&[Findings { songs: vec![song], ..Findings::new(Variant::TakesLocalFiles) }]).join("\n");
+    for (file, words) in [(FileStatus::Missing, "no file was matched"), (FileStatus::Exact, "its file is here"), (FileStatus::Unplayable, "its file is here")] {
+        let text = told(received(TAPE, file, 0.2));
+        assert!(text.contains("RECEIVED, NOT DECODED: a local song from an ordinary playlist") && text.contains(words), "{text}");
+        assert!(!text.contains("RECEIVED AND DECODED"));
+    }
+    let text = told(received(TAPE, FileStatus::ByTags(vec!["length"]), 12.));
+    assert!(text.contains("RECEIVED AND DECODED: a local song from an ordinary playlist, 12 s"), "{text}");
+    assert!(text.contains("RECEIVED: no local song from the Local Files list"));
+    let catalogue = told(received("spotify:track:4uLU6hMCjMI75M1A2tKUQC", FileStatus::NotLookedFor, 0.));
+    assert!(catalogue.contains("RECEIVED: no local song from an ordinary playlist"), "{catalogue}");
+}
+
+#[test]
+fn the_report_has_no_names_or_ids_in_it() {
+    let own_id = device_id("test", Variant::TakesLocalFiles);
+    let mut speaker = device_info(Variant::StreamsOnly, "secret-id", "secret-client");
+    speaker.name = "Secret Kitchen".into();
+    speaker.disallow_transfer_reasons = vec!["not_supported".into(), "Secret Kitchen says no".into()];
+    let cluster = pb::Cluster {
+        active_device_id: "secret-id".into(),
+        device: [(own_id.clone(), device_info(Variant::TakesLocalFiles, &own_id, "secret-client")), ("secret-id".into(), speaker)].into_iter().collect(),
+        ..Default::default()
+    };
+    let mut run = Findings { own_id: own_id.clone(), registered: true, row: RowSeen::Selectable, ..Findings::new(Variant::TakesLocalFiles) };
+    run.see(&cluster);
+    run.songs = vec![received(TAPE, FileStatus::Exact, 9.), received("spotify:local:Gone::Lost%20Song:100", FileStatus::Missing, 0.), received(TAPE, FileStatus::Exact, 0.)];
+    let told = report(&[run], None);
+    let text = told.to_string();
+    for private in ["Secret", "secret", own_id.as_str(), "Fixtures", "Tape", "Lost", "37i9", "spotify:", PHONE] {
+        assert!(!text.contains(private), "{private:?} is in {text}");
+    }
+    let run = &told["runs"][0];
+    assert_eq!(run["received"].as_array().unwrap().iter().map(|r| r["song"].as_str().unwrap()).collect::<Vec<_>>(), ["song-1", "song-2", "song-1"]);
+    assert_eq!((&run["received"][0]["decoded"], &run["received"][1]["file"]), (&json!(true), &json!("missing")));
+    let other = run["devices"].as_array().unwrap().iter().find(|d| d["device"] == "device-1").unwrap();
+    assert_eq!(other["transfer_refusals"], json!(["not_supported", "(not shown)"]));
+    assert_eq!(other["takes_local_files"], json!(false));
+}
+
+/// The conclusions never claim what the runs didn't see
 #[test]
 fn an_empty_run_settles_nothing() {
-    let text = Findings::default().summary(Variant::TakesLocalFiles).join("\n");
-    assert!(text.contains("never listed the probe"));
-    assert!(text.contains("OPEN: whether the row was selectable"));
-    assert!(text.contains("OPEN: no local song from an ordinary playlist arrived"));
-    let seen = Findings { listed_types: Some(vec![LOCAL_FILES.into()]), row: RowSeen::Selectable, ..Default::default() };
-    assert!(seen.summary(Variant::TakesLocalFiles).join("\n").contains("a selectable row proves nothing"));
+    let run = |variant, row| Findings { row, ..Findings::new(variant) };
+    let nothing = conclusions(&[]).join("\n");
+    assert!(nothing.contains("ROW: open") && nothing.contains("CAUTION") && !nothing.contains("DECODED"));
+    let half = conclusions(&[run(Variant::TakesLocalFiles, RowSeen::Selectable)]).join("\n");
+    assert!(half.contains("ROW: open"), "one probe alone isn't a comparison");
+    let unlisted = conclusions(&[run(Variant::StreamsOnly, RowSeen::NotListed), run(Variant::TakesLocalFiles, RowSeen::Selectable)]);
+    assert!(unlisted[0].contains("can't be compared"));
 }

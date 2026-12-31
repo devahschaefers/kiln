@@ -1,7 +1,10 @@
 use anyhow::{anyhow, bail, Result};
 use local_files_probe::announcement::Variant;
+use local_files_probe::findings::{conclusions, Ended};
+use local_files_probe::guide;
 use local_files_probe::live::{self, ListenOptions};
 use local_files_probe::music_folder::{FileMatch, MusicFolder};
+use local_files_probe::person::Person;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +16,7 @@ Offline:
   find <folder> <spotify:local:…>  the file a URI means
 
 On your Spotify account (asks first):
+  guide                            the whole experiment, step by step
   sign-in                          the probe's own sign-in, in a browser
   listen [--music <folder>] [--control] [--minutes <n>]
                                    be a silent Connect device; --control leaves out audio/local
@@ -31,8 +35,9 @@ fn run(args: &[String]) -> Result<()> {
     match args.as_slice() {
         ["files", folder] => files(Path::new(folder)),
         ["find", folder, uri] => find(Path::new(folder), uri),
-        ["sign-in"] => live::sign_in(),
-        ["listen", options @ ..] => live::listen(listen_options(options)?),
+        ["guide"] => guide::guide(&mut Person::at_terminal()?),
+        ["sign-in"] => live::sign_in(&mut Person::at_terminal()?),
+        ["listen", options @ ..] => listen(options),
         ["forget"] => live::forget(),
         [] | ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
@@ -42,14 +47,38 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
-fn listen_options(args: &[&str]) -> Result<ListenOptions> {
-    let mut options = ListenOptions { variant: Variant::TakesLocalFiles, music_root: None, at_most: Duration::from_secs(15 * 60) };
+fn listen(args: &[&str]) -> Result<()> {
+    let (options, music_root) = listen_options(args)?;
+    let mut person = Person::at_terminal()?;
+    let music = music_root.as_deref().map(MusicFolder::read).transpose()?;
+    if let Some(music) = &music {
+        println!("{} local files read, {} left out (`local-files-probe files` lists them).\n", music.files.len(), music.left_out.len());
+    }
+    let (mut findings, failed) = live::listen(&mut person, &options, music.as_ref())?;
+    guide::save_report(std::slice::from_ref(&findings), None)?;
+    if let Some(failure) = failed {
+        return Err(failure.into());
+    }
+    if findings.ended != Ended::Interrupted {
+        let mut markify_id = None;
+        guide::ask_about_rows(&mut person, &mut findings, &mut markify_id)?;
+        guide::save_report(std::slice::from_ref(&findings), markify_id.as_deref())?;
+    }
+    println!();
+    conclusions(&[findings]).iter().for_each(|line| println!("{line}"));
+    println!("\nThe report, with no names in it: {}", guide::report_path().display());
+    Ok(())
+}
+
+fn listen_options(args: &[&str]) -> Result<(ListenOptions, Option<PathBuf>)> {
+    let mut options = ListenOptions { variant: Variant::TakesLocalFiles, at_most: Duration::from_secs(15 * 60), steps: String::new() };
+    let mut music_root = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| anyhow!("{arg} needs a value"));
         match *arg {
             "--control" => options.variant = Variant::StreamsOnly,
-            "--music" => options.music_root = Some(PathBuf::from(value()?)),
+            "--music" => music_root = Some(PathBuf::from(value()?)),
             "--minutes" => {
                 let minutes: u64 = value()?.parse()?;
                 if !(1..=60).contains(&minutes) {
@@ -60,7 +89,8 @@ fn listen_options(args: &[&str]) -> Result<ListenOptions> {
             other => bail!("{other}?\n\n{USAGE}"),
         }
     }
-    Ok(options)
+    options.steps = guide::steps(options.variant, "wherever you started it");
+    Ok((options, music_root))
 }
 
 fn files(folder: &Path) -> Result<()> {
@@ -81,7 +111,7 @@ fn files(folder: &Path) -> Result<()> {
 fn find(folder: &Path, uri: &str) -> Result<()> {
     match MusicFolder::read(folder)?.find(uri) {
         FileMatch::Exact(file) => println!("{} (to the letter)", file.path.display()),
-        FileMatch::ByTags { file, differences } => println!("{} (by tags: {})", file.path.display(), differences.join("; ")),
+        FileMatch::ByTags { file, differences } => println!("{} (by tags: {})", file.path.display(), differences.iter().map(|d| d.detail.as_str()).collect::<Vec<_>>().join("; ")),
         FileMatch::Ambiguous(files) => {
             println!("{} files fit:", files.len());
             files.iter().for_each(|f| println!("  {}", f.path.display()));
