@@ -1,0 +1,11 @@
+/* Find in the open conversation (views/find.rs) */
+
+.find-bar { position: absolute; top: 9px; right: 14px; width: 340px; max-width: 80%; height: 38px; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 14px; border: 1px solid var(--edge); border-radius: 10px; background: var(--popover); box-shadow: var(--shadow-find); }
+.find-bar input { flex: 1; min-width: 0; font-size: 13.5px; color: var(--ink); }
+.find-bar .status { flex: none; padding: 0 8px; white-space: nowrap; font-size: 12.5px; color: var(--meta); }
+.find-bar .corner-button { width: 26px; height: 26px; border-radius: 6px; font-size: 13px; }
+.find-bar .corner-button:hover { background: var(--hover-strong); }
+.find-bar .corner-button:disabled { background: none; color: var(--hint); }
+
+::highlight(found) { background: rgb(from var(--warn) r g b / 0.25); }
+::highlight(found-current) { background: rgb(from var(--warn) r g b / 0.55); }

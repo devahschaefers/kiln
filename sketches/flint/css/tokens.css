@@ -1,0 +1,78 @@
+/* Flint's design tokens, with the names and values of apps/flint/crates/flint/src/theme.rs:
+   `BUTTON_SMALL` there is `--button-small` here. A change in either is a search away from the other.
+   Flint has one look, a dark one, so there is no light set. */
+
+:root {
+  color-scheme: dark;
+
+  --font: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: Menlo, ui-monospace, monospace;
+
+  /* Page rhythm */
+  --drag-band: 30px;        /* the band under the traffic lights */
+  --page-top: 24px;
+  --top-row: 30px;          /* a page's first line: title, or back link and actions */
+  --button: 34px;           /* "Send" */
+  --button-small: 30px;     /* text and icon actions, row verbs */
+  --strip-button: 36px;     /* filter, search, compose */
+  --button-pad: 10px;
+  --icon-button-pad: 8px;
+  --row-avatar: 28px;
+  --row-height: 48px;
+
+  /* From views/list.rs, views/thread.rs, views/recipients.rs */
+  --row-gutter: 28px;       /* left of a row: the unread dot, or the Done check */
+  --unread-dot: 7px;
+  --done-check: 18px;
+  --section-row: 26px;
+  --section-gap: 4px;
+  --message-avatar: 30px;
+  --recipient-label: 34px;
+
+  /* Grounds, darkest to lightest */
+  --bg: #151515;
+  --pill: #1a1a1a;
+  --row: #1f1f1f;
+  --panel: #1c1c1c;
+  --popover: #1d1d1d;
+  --pill-hover: #1e1e1e;
+  --hover: #222222;
+  --hover-strong: #242424;
+  --line: #262626;
+  --line-strong: #2a2a2a;
+  --edge: #2e2e2e;
+  --button-hover: #2f2f2f;
+  --off: #333333;
+  --stack: #3a3a3a;
+  --rule-hover: #444444;
+
+  /* Text, brightest to faintest */
+  --ink: #ffffff;
+  --strong: #dddddd;
+  --body: #cccccc;
+  --bright: #bbbbbb;
+  --muted: #aaaaaa;
+  --dim: #999999;
+  --quiet: #888888;
+  --meta: #7d7d7d;
+  --label: #707070;
+  --hint: #5e5e5e;
+
+  /* The one accent */
+  --accent: #6f9df0;
+  --accent-hover: #8db1f4;
+  --accent-light: #9cbcf5;
+  --accent-dim: #344562;    /* the string and checks "Mark all done" previews with */
+  --on-accent: #10131a;
+
+  /* Status */
+  --danger: #e06c6c;
+  --warn: #e8b04c;
+
+  /* Shadows (`Elevation` in kiln_theme(), and the ones the views draw) */
+  --shadow-popover: 0 16px 48px rgb(0 0 0 / 0.5);
+  --shadow-toast: 0 6px 20px rgb(0 0 0 / 0.5);
+  --shadow-modal: 0 24px 70px rgb(0 0 0 / 0.55);
+  --shadow-reply: 0 4px 15px rgb(0 0 0 / 0.25);
+  --shadow-find: 0 6px 20px rgb(0 0 0 / 0.35);
+}
