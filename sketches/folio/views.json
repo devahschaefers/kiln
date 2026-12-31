@@ -1,0 +1,5 @@
+[
+  { "name": "Start screen", "path": "#/start" },
+  { "name": "A paper being read", "path": "#/read/marsh" },
+  { "name": "Three tabs", "path": "#/read/marsh?tabs=marsh,report,slides&page=2" }
+]

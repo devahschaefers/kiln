@@ -1,0 +1,56 @@
+/* The pages and what lies on them: js/views/reader.js (canvas.rs, app.rs) */
+
+.reader { position: absolute; inset: 0; overflow: hidden; }
+.pages { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; overflow-anchor: none; background: var(--desk); outline: none; }
+.pages::-webkit-scrollbar { display: none; }
+.canvas { position: relative; }
+.page { position: absolute; background: var(--paper); box-shadow: var(--page-shadow); }
+[data-appearance="dark"]:not([data-night]) .page::after { content: ""; position: absolute; inset: -.5px; border: .5px solid rgb(255 255 255 / .08); pointer-events: none; }
+.page-inside { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.page-paper { position: absolute; inset: 0; }
+.page .sheet { user-select: text; -webkit-user-select: text; cursor: text; }
+.page .sheet::selection, .page .sheet *::selection { background: transparent; }
+.page .sheet a:hover { background: hsl(from var(--accent) h s l / .12); box-shadow: 0 1px 0 hsl(from var(--accent) h s l / .65); border-radius: 1px; }
+
+/* Night: light and dark change places, the colours keep their hue and most of their strength.
+   White paper becomes rgb(35 32 28), black ink rgb(230 222 208), as in night.rs. */
+[data-night] :is(.page-paper, .thumbnail:not(.recent *)) { filter: invert(.88) hue-rotate(180deg) saturate(.8) sepia(.13); }
+[data-night] .page .sheet a { color: #2a62c4; }
+
+/* What is painted over a page, in points of the page */
+.on-page { position: absolute; inset: 0; pointer-events: none; }
+.on-page i { position: absolute; border-radius: 1.5px; }
+.selected { background: var(--selection); }
+.match { background: var(--match); }
+.match.current { background: var(--current-match); box-shadow: 0 0 0 1px hsl(24 90% 45%); }
+.flash { background: hsl(from var(--accent) h s l / .2); border-radius: 4px !important; animation: flash 1.8s ease-out forwards; }
+@keyframes flash { 40% { opacity: 1; } 100% { opacity: 0; } }
+
+.ribbon { position: absolute; right: 24px; top: -3px; width: 12px; height: 22px; background: var(--accent); border-radius: 1px 1px 2px 2px; }
+
+.scrollbar { position: absolute; right: 0; top: 0; bottom: 0; width: 14px; opacity: 0; transition: opacity 260ms; }
+.scrollbar.shown, .scrollbar:hover { opacity: 1; }
+.scrollbar > i { position: absolute; right: 3px; width: 6px; border-radius: 4px; background: hsl(from var(--ink) h s l / .28); }
+.scrollbar:hover > i { width: 8px; background: hsl(from var(--ink) h s l / .42); }
+.scrub-preview { position: absolute; right: 22px; padding: 10px; border-radius: 10px; background: var(--pill-bg); color: var(--pill-fg); font: 500 12px/18px var(--font); text-align: center; white-space: nowrap; }
+.scrub-preview .thumbnail { margin: 0 auto 8px; }
+
+.page-indicator { position: absolute; top: 12px; right: 22px; opacity: 0; transition: opacity 260ms; pointer-events: none; }
+.page-indicator.shown { opacity: 1; }
+.link-hint { position: absolute; left: 14px; bottom: 14px; border-radius: 7px; max-width: 60%; pointer-events: none; --icon: 12px; }
+.notice { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); height: 30px; line-height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13px; pointer-events: none; animation: come var(--fast); }
+
+/* Find: js/views/find.js (find.rs) */
+.find-bar { position: absolute; top: 10px; right: 22px; height: 38px; padding: 0 5px 0 10px; display: flex; align-items: center; gap: 4px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); animation: find-in 180ms var(--ease-out); }
+@keyframes find-in { from { opacity: 0; transform: translateY(-8px); } }
+.find-bar > .icon { color: var(--ink-subtle); --icon: 14px; }
+.find-field { width: 200px; height: 28px; padding: 0 4px; font-size: 13px; }
+.find-status { min-width: 78px; text-align: right; padding-right: 4px; font-size: 12px; color: var(--ink-subtle); }
+.find-line { width: 1px; height: 18px; margin: 0 2px; background: var(--hairline); }
+
+/* The pill over a selection: js/views/ask-pill.js */
+.ask-pill { position: absolute; height: 26px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 13px; background: var(--toolbar-bg); box-shadow: var(--popover-shadow); display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 24px; color: var(--ink); --icon: 13px; animation: come 140ms ease-out; }
+.ask-pill .icon { color: var(--accent); }
+.ask-pill.short { width: 50px; height: 22px; padding: 0; justify-content: center; gap: 4px; font-size: 11.5px; line-height: 20px; --icon: 12px; }
+.ask-pill.round { width: 26px; padding: 0; justify-content: center; }
+.ask-pill:hover { background: linear-gradient(var(--hover-bg), var(--hover-bg)), var(--toolbar-bg); }

@@ -1,0 +1,158 @@
+/* The pages of the documents. Not Folio's look: each document has its own, as PDFs do.
+   A page is as many px here as it has points; css/reading.css shows it larger or smaller.
+   (geometricPrecision: the lines break at the same words at every size and on every computer) */
+
+@font-face { font-family: "Page Serif"; src: url(../fonts/PageSerif-Regular.woff2); }
+@font-face { font-family: "Page Serif"; src: url(../fonts/PageSerif-Italic.woff2); font-style: italic; }
+@font-face { font-family: "Page Serif"; src: url(../fonts/PageSerif-Bold.woff2); font-weight: 700; }
+@font-face { font-family: "Page Sans"; src: url(../fonts/PageSans-Regular.woff2); }
+@font-face { font-family: "Page Sans"; src: url(../fonts/PageSans-Italic.woff2); font-style: italic; }
+@font-face { font-family: "Page Sans"; src: url(../fonts/PageSans-Bold.woff2); font-weight: 700; }
+
+.sheet { position: relative; overflow: hidden; background: #fff; color: #111; font: 10px/1.2 "Page Serif", "Times New Roman", serif; font-kerning: normal; letter-spacing: 0; text-rendering: geometricPrecision; }
+.sheet :is(h1, h2, h3, p, ul, ol, figure, blockquote, table) { margin: 0; padding: 0; }
+.sheet :is(ol, ul) { padding-left: 16px; }
+.sheet a { color: #1c4fa0; text-decoration: none; cursor: pointer; }
+.sheet sup, .sheet sub { font-size: .7em; line-height: 0; }
+.sheet svg { display: block; }
+.sheet .chart text { font: 8px "Page Sans", Arial, sans-serif; fill: #222; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet th { text-align: left; font-weight: 700; }
+
+/* Formulas */
+.sheet .equation { display: grid; grid-template-columns: 24px 1fr 24px; align-items: center; text-align: center; padding: 7px 0; }
+.sheet .equation > :last-child { text-align: right; }
+.sheet .frac { display: inline-block; vertical-align: middle; text-align: center; margin: 0 2px; }
+.sheet .frac > span { display: block; padding: 0 2px 1px; }
+.sheet .frac > span + span { border-top: .6px solid; padding: 2px 2px 0; }
+.sheet .tall { display: inline-block; vertical-align: middle; transform: scaleY(2); }
+.sheet .high { position: relative; top: -7px; margin-left: 2px; }
+
+/* A paper in two columns */
+.sheet.journal { padding: 42px 54px; }
+.journal .journal-head { display: flex; justify-content: space-between; font-size: 8.5px; border-bottom: .6px solid #222; padding-bottom: 5px; }
+.journal > h1 { font-size: 20px; line-height: 24px; text-align: center; margin: 24px 24px 12px; }
+.journal .authors { text-align: center; font-size: 11.5px; }
+.journal .affiliations { text-align: center; font-size: 8.5px; line-height: 11px; margin: 7px 0 14px; }
+.journal .abstract { margin: 0 26px 16px; padding: 9px 0; border: solid #222; border-width: .6px 0; font-size: 9.2px; line-height: 11.4px; text-align: justify; }
+.journal .abstract h2 { font-size: 9.2px; text-align: center; margin-bottom: 4px; }
+.journal .abstract p + p { margin-top: 5px; }
+.journal .running-head { display: flex; justify-content: space-between; font-size: 8.5px; font-style: italic; margin-bottom: 16px; }
+.journal .running-head span:last-child { font-style: normal; }
+.journal .page-foot { position: absolute; bottom: 30px; left: 0; right: 0; text-align: center; font-size: 9px; }
+.journal .columns { display: grid; grid-template-columns: 243px 243px; gap: 18px; }
+.journal .column { font-size: 10.4px; }
+.journal .column p { text-align: justify; text-indent: 11px; line-height: 12.6px; }
+.journal .column p.runs-on { text-align-last: justify; }
+.journal .column :is(h2, h3) + p, .journal .column .follows { text-indent: 0; }
+.journal .column h2 { font: 700 11px/13px "Page Sans", Arial, sans-serif; margin: 14px 0 6px; }
+.journal .column h3 { font: italic 10px/12px "Page Sans", Arial, sans-serif; margin: 11px 0 5px; }
+.journal .column > :first-child { margin-top: 0; }
+.journal figure { margin-bottom: 12px; }
+.journal figure.wide { margin-bottom: 16px; }
+.journal figcaption { font-size: 8.6px; line-height: 10.6px; margin-top: 6px; text-align: justify; }
+.journal .table { margin: 12px 0; font-size: 8.6px; line-height: 11px; }
+.journal .table-title { text-indent: 0 !important; margin-bottom: 4px; }
+.journal table { border: solid #222; border-width: .8px 0; }
+.journal thead { border-bottom: .5px solid #222; }
+.journal :is(th, td) { padding: 3px 4px 3px 0; vertical-align: bottom; }
+.journal .thanks { font-size: 8.8px; line-height: 10.8px !important; margin-top: 12px; text-indent: 0 !important; }
+.journal .references { list-style: none; padding: 0; font-size: 8.8px; line-height: 10.8px; }
+.journal .references li { padding-left: 11px; text-indent: -11px; margin-bottom: 3px; }
+
+/* A report */
+.sheet.report { padding: 46px 64px; font-size: 12px; line-height: 17.5px; }
+.report .report-head { display: flex; justify-content: space-between; font: 8.5px/12px "Page Sans", Arial, sans-serif; color: #56707d; border-bottom: .6px solid #b9c8cf; padding-bottom: 6px; margin-bottom: 30px; }
+.report .report-foot { position: absolute; bottom: 34px; right: 64px; font: 9px "Page Sans", Arial, sans-serif; color: #56707d; }
+.report h1 { font: 700 23px/28px "Page Sans", Arial, sans-serif; color: #143a52; margin-bottom: 16px; }
+.report p + h1 { margin-top: 30px; }
+.report h2 { font: 700 14px/18px "Page Sans", Arial, sans-serif; color: #1f5470; margin-bottom: 9px; }
+.report h3 { font: 700 11px/16px "Page Sans", Arial, sans-serif; margin: 14px 0 5px; }
+.report p { margin-bottom: 10px; }
+.report li { margin-bottom: 5px; }
+.report .lead { font-size: 14px; line-height: 20px; color: #1f5470; margin-bottom: 18px; }
+.report figure { margin: 14px 0 18px; }
+.report figcaption { font-size: 9.2px; line-height: 12px; margin-top: 7px; color: #333; }
+.report .figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0 0 20px; font: 8.6px/11px "Page Sans", Arial, sans-serif; }
+.report .figures div { background: #eaf1f4; padding: 10px; }
+.report .figures b { display: block; font-size: 17px; line-height: 23px; color: #143a52; }
+.report .figures span { display: block; }
+.report blockquote { margin: 26px 34px; font-size: 14px; line-height: 20px; font-style: italic; color: #1f5470; }
+.report cite { display: block; margin-top: 6px; font: 9px "Page Sans", Arial, sans-serif; color: #56707d; }
+.report .table { margin: 14px 0 18px; font: 9.4px/12px "Page Sans", Arial, sans-serif; }
+.report .table p { margin-bottom: 6px; }
+.report tr { border-bottom: .5px solid #c8d4da; }
+.report thead tr { border-bottom: 1px solid #1f5470; }
+.report :is(th, td) { padding: 5px 4px 5px 0; }
+.report :is(th, td):not(:first-child) { text-align: right; }
+.report .sum td { font-weight: 700; }
+.report .contents a { display: flex; align-items: baseline; gap: 6px; color: #111; font-size: 12px; line-height: 17px; margin-top: 9px; }
+.report .contents a.minor { padding-left: 18px; font-size: 11px; margin-top: 2px; }
+.report .contents i { flex: 1; border-bottom: 1px dotted #888; }
+.report .note { margin-top: 36px; font-size: 10px; }
+.report .cover { position: absolute; inset: 0; }
+.report .cover h1 { font-size: 40px; line-height: 46px; margin: 56px 64px 10px; }
+.report .cover p { font: 17px/24px "Page Sans", Arial, sans-serif; margin: 0 64px 34px; color: #1f5470; }
+.report .cover .small { font-size: 11px; line-height: 17px; color: #444; }
+.report .signed { display: grid; grid-template-columns: 1fr 1fr; margin-top: 34px; }
+.report .signed p:first-child { grid-column: 1 / -1; margin-bottom: 30px; }
+
+/* Slides */
+.sheet.deck { font: 20px/30px Inter, sans-serif; color: #1c2b2c; }
+.deck .slide { position: absolute; inset: 0; padding: 52px 60px; background: #fbfaf6; }
+.deck .title { background: #17494d; color: #fff; padding: 128px 80px; }
+.deck .title h1 { font-size: 62px; line-height: 70px; font-weight: 600; letter-spacing: -1px; }
+.deck .title p { font-size: 22px; margin-top: 24px; color: #cfe0dc; }
+.deck .title .small { font-size: 15px; line-height: 24px; margin-top: 44px; }
+.deck h2 { font-size: 34px; line-height: 42px; font-weight: 600; letter-spacing: -.4px; margin-bottom: 26px; color: #17494d; }
+.deck :is(ul, ol) { padding-left: 26px; }
+.deck li { margin-bottom: 12px; }
+.deck ol li { font-size: 24px; line-height: 36px; margin-bottom: 18px; }
+.deck .numbers { display: flex; gap: 60px; margin: 0 0 34px; }
+.deck .numbers b { display: block; font-size: 50px; line-height: 60px; font-weight: 600; color: #c36f17; }
+.deck .numbers span { font-size: 16px; }
+.deck .side-by-side { display: grid; grid-template-columns: 520px 1fr; gap: 48px; }
+.deck .aside { font-size: 21px; line-height: 32px; padding-top: 30px; }
+.deck .aside p + p { margin-top: 20px; }
+.deck .aside b { font-weight: 600; color: #c36f17; }
+.sheet.deck .chart text { font: 12px Inter, sans-serif; }
+.deck .key { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 6px; }
+.deck .key i { width: 12px; height: 12px; margin-left: 12px; }
+.deck .under { margin-top: 22px; }
+.deck table { font-size: 18px; }
+.deck tr { border-bottom: 1px solid #d9dcd3; }
+.deck :is(th, td) { padding: 13px 12px 13px 0; font-weight: 400; }
+.deck th { font-weight: 600; color: #c36f17; }
+.deck td:first-child { font-weight: 600; }
+.deck .voices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+.deck blockquote { background: #edf1ea; border-radius: 10px; padding: 24px; font-size: 20px; line-height: 30px; }
+.deck cite { display: block; margin-top: 18px; font-style: normal; font-size: 13px; line-height: 18px; color: #5b6770; }
+.deck .slide-foot, .deck .slide-number { position: absolute; bottom: 22px; font-size: 12px; line-height: 16px; color: #7b8a86; }
+.deck .slide-foot { left: 60px; }
+.deck .slide-number { right: 60px; }
+
+/* A form, and a contract */
+.sheet.form { padding: 48px 52px; font: 10px/14px "Page Sans", Arial, sans-serif; }
+.form .form-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #2f5d3a; padding-bottom: 12px; }
+.form h1 { font-size: 19px; line-height: 24px; color: #2f5d3a; }
+.form .form-number { border: 1px solid #2f5d3a; padding: 4px 8px; font-weight: 700; color: #2f5d3a; }
+.form .hint { margin: 10px 0; color: #444; }
+.form h2 { font-size: 11.5px; line-height: 16px; background: #e6eee6; color: #2f5d3a; padding: 4px 8px; margin: 18px 0 12px; }
+.form .fields { display: flex; gap: 14px; margin-bottom: 11px; }
+.form .field span { font-size: 8px; line-height: 11px; color: #444; }
+.form .field i { display: block; height: 22px; border: .7px solid #7d8a7f; background: #fcfdfc; }
+.form .tick { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.form :is(.tick i, td i) { display: block; width: 11px; height: 11px; border: .8px solid #444; }
+.form tr { border: .6px solid #b7c4b8; }
+.form :is(th, td) { padding: 6px 8px; }
+.form .writing i { display: block; height: 24px; border-bottom: .6px solid #7d8a7f; }
+.form li { margin-bottom: 7px; }
+.form .office { margin-top: 40px; padding: 12px 14px 4px; background: #f1f1ee; }
+.form .office b { display: block; margin-bottom: 8px; }
+.form .form-foot { position: absolute; left: 52px; right: 52px; bottom: 34px; display: flex; justify-content: space-between; font-size: 8px; color: #555; }
+.sheet.contract { padding: 72px 76px; font-size: 11.5px; line-height: 17px; }
+.contract h1 { font-size: 21px; line-height: 26px; text-align: center; margin-bottom: 26px; }
+.contract h2 { font-size: 11.5px; margin: 18px 0 4px; }
+.contract .signatures { display: flex; gap: 50px; margin-top: 50px; }
+.contract .signatures span { flex: 1; }
+.contract .signatures i { display: block; border-top: .7px solid #111; }

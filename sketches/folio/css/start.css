@@ -1,0 +1,21 @@
+/* The start screen: js/views/start.js */
+
+.start { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; background: var(--desk); display: flex; flex-direction: column; align-items: center; padding: 36px 24px 44px; }
+.start-mark { flex: none; width: 76px; height: 76px; border-radius: 20px; background: hsl(from var(--accent) h s l / .09); color: var(--accent); display: grid; place-items: center; margin-bottom: 20px; --icon: 46px; }
+.dropping .start-mark { background: hsl(from var(--accent) h s l / .16); }
+.start-drop { position: absolute; inset: 10px; border: 2px dashed var(--accent); border-radius: 14px; pointer-events: none; }
+.start-drop-words { margin: 0; font: 500 15px/32px var(--font); color: var(--accent); }
+
+.recents { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 22px; width: calc(4 * 148px + 3 * 22px); max-width: 100%; margin-top: 48px; }
+.recent { width: 148px; text-align: center; }
+.recent.missing { opacity: .45; }
+.recent-box { position: relative; height: 172px; padding-bottom: 6px; border-radius: 10px; display: flex; align-items: flex-end; justify-content: center; }
+.recent:hover .recent-box { background: var(--hover-bg); }
+.thumbnail { position: relative; overflow: hidden; background: #fff; box-shadow: var(--thumb-shadow); border-radius: 2px; }
+.thumbnail > [data-sheet] { transform-origin: 0 0; pointer-events: none; }
+.thumbnail > .icon { position: absolute; inset: 0; margin: auto; color: #9a958c; --icon: 28px; }
+.recent-title { margin-top: 9px; font: 500 12.5px/1.618 var(--font); padding: 0 4px; }
+.recent-meta { margin-top: 4px; font-size: 11px; color: var(--ink-subtle); }
+.recent-remove { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; background: var(--overlay); box-shadow: var(--thumb-shadow); display: none; place-items: center; --icon: 12px; color: var(--ink-muted); }
+.recent-remove:hover { color: var(--ink); }
+.recent:hover .recent-remove { display: grid; }

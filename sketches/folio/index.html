@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1000">
+  <title>Folio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/window.css">
+  <link rel="stylesheet" href="css/widgets.css">
+  <link rel="stylesheet" href="css/start.css">
+  <link rel="stylesheet" href="css/reading.css">
+  <link rel="stylesheet" href="css/documents.css">
+  <link rel="stylesheet" href="css/sidebar.css">
+  <link rel="stylesheet" href="css/ask.css">
+  <link rel="stylesheet" href="css/markup.css">
+  <link rel="stylesheet" href="css/sheets.css">
+</head>
+<body>
+  <!-- The window from top to bottom, then what lies over it, as in render() of apps/folio's app.rs.
+       Each is drawn by the file of its name in js/views/. -->
+  <div id="window">
+    <header id="toolbar" data-name="Toolbar"></header>
+    <nav id="tabs"></nav>
+    <div id="columns">
+      <aside id="sidebar"></aside>
+      <main id="page"></main>
+      <aside id="ask"></aside>
+    </div>
+  </div>
+  <div id="menu"></div>
+  <div id="sheet"></div>
+  <div id="presentation"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
