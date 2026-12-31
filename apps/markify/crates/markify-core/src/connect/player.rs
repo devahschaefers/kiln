@@ -58,6 +58,8 @@ pub struct SpeakerState {
     /// It says it's the account's active device (Soloist's `is_active`);
     /// None until it says
     pub active: Option<bool>,
+    /// It says it plays, or is about to
+    pub playing: bool,
     /// What it holds, once it has said since it (re)connected: the item it
     /// has loaded, or None (a Soloist that just started holds nothing)
     pub holds: Option<Option<String>>,
@@ -124,6 +126,11 @@ const STARTS: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Du
 /// goes anyway. Shorter in tests.
 const READY: Duration = if cfg!(test) { Duration::from_millis(1000) } else { Duration::from_secs(5) };
 
+/// How long a song sent to this Mac's speaker may still turn up there. Long
+/// past [`STARTS`]: a late song is rare, and one cut off by a rename is
+/// worse than a name that waits. Shorter in tests.
+const ARRIVES: Duration = if cfg!(test) { Duration::from_millis(2500) } else { Duration::from_secs(30) };
+
 /// Start the player. `speaker` is None when there's no speaker on this Mac
 /// (Soloist not set up): Markify can still control other devices.
 pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn() + Send + 'static) -> Player {
@@ -164,6 +171,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             revive_gap: STRAY,
             played_here: false,
             sent_play: None,
+            on_its_way_here: None,
             sent_liked: None,
             for_speaker: None,
             released: false,
@@ -312,15 +320,28 @@ fn current(snap: &Snapshot) -> bool {
     snap.online && snap.cluster.is_some() && !snap.checking
 }
 
-/// Whether starting this Mac's speaker again could cut off a song, or one
-/// about to start: it plays, or that can't be ruled out. Paused is idle: a
-/// Resume loads the song again where it stopped.
-fn may_play_here(shown: &PlayerState, speaker: &SpeakerState) -> bool {
-    if shown.unknown {
-        return shown.loading || speaker.active == Some(true);
+/// Whether a song may be playing on this Mac, by what Spotify and the
+/// speaker each say. Either is enough: Spotify hears of a song later than
+/// the speaker, and can't be matched to a speaker that hasn't said its id.
+/// Paused is not playing.
+fn may_play_here(snap: &Snapshot, speaker: &SpeakerState) -> bool {
+    if speaker.playing {
+        return true;
     }
-    let elsewhere = shown.device.as_ref().is_some_and(|d| !d.ours);
-    (shown.playing || shown.loading) && !elsewhere
+    // Up, but it hasn't said whether it's the active device
+    let hasnt_said = speaker.active.is_none() && !speaker.starting;
+    if !current(snap) {
+        return speaker.active == Some(true) || hasnt_said;
+    }
+    let cluster = snap.cluster.as_ref();
+    if !cluster.and_then(|c| c.active_playback()).is_some_and(|p| p.is_running() || p.buffering) {
+        return false;
+    }
+    let shown_here = match own::resolve(speaker.device_id.as_deref(), cluster) {
+        Own::Found(id) => cluster.and_then(|c| c.active_device_id.as_deref()) == Some(id.as_str()),
+        Own::Unseen => speaker.device_id.is_none() && hasnt_said,
+    };
+    shown_here || speaker.active == Some(true)
 }
 
 /// Picks up what played last (the bar's Resume, play, space): what it
@@ -415,6 +436,9 @@ struct Worker {
     /// The last play sent: if it went to Markify's own device, its
     /// speaker should hold its song within [`STARTS`]
     sent_play: Option<SentPlay>,
+    /// A song sent to this Mac's speaker, or moved to it, that Spotify
+    /// doesn't show playing there yet
+    on_its_way_here: Option<OnItsWay>,
     /// A play sent as the account's collection (Liked Songs), to learn the
     /// name Spotify then gives it (see [`Connect::learn_liked_alias`])
     sent_liked: Option<SentLiked>,
@@ -440,6 +464,13 @@ struct SentPlay {
     /// speaker hasn't started the song within [`STARTS`], the song goes
     /// again on its own, from this position (once: that play isn't retried)
     retry: Option<u32>,
+}
+
+/// See [`Worker::on_its_way_here`]
+struct OnItsWay {
+    since: Instant,
+    /// Pushes seen when it went: only a newer cluster can show it
+    pushes: u64,
 }
 
 /// A play of Liked Songs on its way: what the cluster then names its
@@ -646,6 +677,7 @@ impl Worker {
         let cluster = snap.cluster.as_ref();
         let own = self.own(cluster);
         self.watch_own(&snap, &own);
+        self.watch_arrival(&snap, &own);
         let own_id = own.id().map(str::to_string);
         let mut s = match view::now(&snap) {
             Some(now) => now.state,
@@ -789,7 +821,47 @@ impl Worker {
         self.guess = Some(Guess { pushes: self.snapshot().pushes, until: Instant::now() + OPTIMISTIC, apply: Box::new(apply) });
     }
 
+    /// `id` is this Mac's speaker, or could be: it hasn't said its id
+    fn may_be_own(&self, id: &str) -> bool {
+        self.speaker.as_ref().is_some_and(|s| s.state().device_id.is_none_or(|own| own.eq_ignore_ascii_case(id)))
+    }
+
+    /// A song has been sent to this Mac's speaker, or moved to it
+    fn expect_song_here(&mut self) {
+        self.on_its_way_here = Some(OnItsWay { since: Instant::now(), pushes: self.snapshot().pushes });
+    }
+
+    /// Spotify shows the song playing here, or it's not coming any more
+    fn watch_arrival(&mut self, snap: &Snapshot, own: &Own) {
+        let Some(song) = &self.on_its_way_here else { return };
+        let cluster = snap.cluster.as_ref();
+        let runs_here = own.id().is_some_and(|id| cluster.and_then(|c| c.active_device_id.as_deref()) == Some(id))
+            && cluster.and_then(|c| c.active_playback()).is_some_and(|p| p.is_running());
+        if runs_here && snap.pushes > song.pushes || song.since.elapsed() >= ARRIVES {
+            self.on_its_way_here = None;
+        }
+    }
+
+    /// Whether starting this Mac's speaker again could cut off a song, or
+    /// one about to start here. In doubt it could: a song that stops
+    /// without the owner's say is worse than a name that waits.
+    fn restart_may_cut_off_a_song(&self) -> bool {
+        let Some(speaker) = &self.speaker else { return false };
+        let start_waits = self.for_speaker.is_some()
+            || self.pending.is_some()
+            || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
+        let on_its_way = self.on_its_way_here.as_ref().is_some_and(|song| song.since.elapsed() < ARRIVES);
+        start_waits || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+    }
+
     fn send(&mut self, to: &str, c: Cc) {
+        if self.may_be_own(to) {
+            match &c {
+                Cc::Play { .. } | Cc::Resume | Cc::SkipNext(_) | Cc::SkipPrev => self.expect_song_here(),
+                Cc::Pause => self.on_its_way_here = None,
+                _ => {}
+            }
+        }
         if let Cc::Play { context, skip_to, .. } = &c {
             let song = skip_to.uri.clone().unwrap_or_default();
             let cluster = self.snapshot().cluster;
@@ -1214,9 +1286,8 @@ impl Worker {
                 }
             }
             Command::RenameSpeaker { name, even_if_playing } => {
-                let shown = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let restart_now = even_if_playing || !self.restart_may_cut_off_a_song();
                 if let Some(speaker) = &mut self.speaker {
-                    let restart_now = even_if_playing || !may_play_here(&shown, &speaker.state());
                     speaker.rename(name, restart_now);
                 }
             }
@@ -1298,6 +1369,11 @@ impl Worker {
             }
             Command::Transfer(to) => {
                 self.error = None;
+                if self.may_be_own(&to) {
+                    self.expect_song_here();
+                } else {
+                    self.on_its_way_here = None;
+                }
                 self.connect.transfer(&to);
             }
             // Decided here, once the cluster says what's loaded

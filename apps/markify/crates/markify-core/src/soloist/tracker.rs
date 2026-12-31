@@ -144,6 +144,11 @@ impl Tracker {
         self.active
     }
 
+    /// Soloist says it plays, or is about to
+    pub fn playing(&self) -> bool {
+        matches!(self.status, Status::Playing | Status::Buffering)
+    }
+
     /// What Soloist holds, once it has said on this connection: the item
     /// it has loaded, or None when it's idle (a Soloist that just started)
     pub fn holds(&self) -> Option<Option<&str>> {
@@ -579,8 +584,14 @@ mod tests {
         assert_eq!(t.holds(), Some(None), "a fresh Soloist holds nothing");
         t.event(state(Status::Paused, Some((A, 200_000)), 5_000.), 0.);
         assert_eq!(t.holds(), Some(Some(A)));
+        assert!(!t.playing());
+        for status in [Status::Buffering, Status::Playing] {
+            t.event(Event::PlaybackChanged { status }, 5.);
+            assert!(t.playing(), "{status:?}");
+        }
         t.disconnected(10.);
         assert_eq!(t.holds(), None, "a new connection says again");
+        assert!(!t.playing());
     }
 
     #[test]
