@@ -13,7 +13,7 @@ import urllib.parse
 
 import page_server
 from files import Problem, locked, read_json, write_json
-from ideas import ideas_folder
+from ideas import made_ideas_folder
 from private_address import find_private_address
 
 NOT_ON_TAILSCALE = (
@@ -22,9 +22,8 @@ NOT_ON_TAILSCALE = (
 
 
 def folder():
-    # Only this user may look: ideas are private, and the key to the page server is in here
-    ideas_folder().mkdir(parents=True, exist_ok=True, mode=0o700)
-    page = ideas_folder() / ".page"
+    # Only this user may look: the key to the page server is in here
+    page = made_ideas_folder() / ".page"
     page.mkdir(exist_ok=True, mode=0o700)
     return page
 
@@ -110,7 +109,13 @@ def start(as_this_build=False):
                 command, stdin=subprocess.DEVNULL, stdout=output, stderr=output, cwd="/",
                 start_new_session=True,
             )
-        running = _until(lambda: find() or started.poll() is not None, 15)
+
+        def ready():
+            # Until it has written where it is, what the one before it wrote is still there
+            found = find()
+            return found if found and found.pid == started.pid else started.poll() is not None
+
+        running = _until(ready, 15)
         if not isinstance(running, RunningPage):
             words = log.read_text("utf-8", "replace").strip().splitlines()[-1:]
             raise Problem("The page didn't start. %s has: %s" % (log, " ".join(words)))

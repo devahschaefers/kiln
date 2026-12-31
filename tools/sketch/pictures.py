@@ -30,7 +30,7 @@ def draw_pictures(round_folder, page):
             drawn["problem"] = NO_CHROME
         else:
             try:
-                _draw_all(round_folder, feedback, page, path, drawn["pictures"])
+                return _draw_all(round_folder, feedback, page, path, drawn)
             except (ChromeProblem, OSError) as problem:
                 drawn["problem"] = "Chrome (%s) failed: %s" % (path, problem)
     write_json(round_folder / "pictures.json", drawn)
@@ -56,4 +56,6 @@ def _draw_all(round_folder, feedback, page, path, drawn):
             picture = tab.call("Page.captureScreenshot", format="png", timeout=20)["data"]
             name = "pictures/%d.png" % index
             write_whole(round_folder / name, base64.b64decode(picture))
-            drawn[str(index)] = {"file": name, "shifted": shifted or 0}
+            drawn["pictures"][str(index)] = {"file": name, "shifted": shifted or 0}
+        # Not after Chrome has ended, which takes a second that the agent would wait
+        write_json(round_folder / "pictures.json", drawn)

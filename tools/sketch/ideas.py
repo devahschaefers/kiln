@@ -34,6 +34,12 @@ def ideas_folder():
     return Path.home() / ".local/share/kiln-sketch"
 
 
+def made_ideas_folder():
+    """The same, there for sure. Ideas are private, so only this user may look."""
+    ideas_folder().mkdir(parents=True, exist_ok=True, mode=0o700)
+    return ideas_folder()
+
+
 def checked_name(name, what):
     if not NAME.match(name):
         raise Problem(
@@ -73,7 +79,7 @@ class Idea:
         if self.exists():
             return False
         source = existing_current_sketch(self.app)
-        self.folder.parent.mkdir(parents=True, exist_ok=True)
+        (made_ideas_folder() / self.app).mkdir(exist_ok=True)
         unfinished = Path(tempfile.mkdtemp(prefix=".unfinished-", dir=str(self.folder.parent)))
         try:
             copy_sketch(source, unfinished / "versions" / "A")

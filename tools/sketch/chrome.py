@@ -68,13 +68,18 @@ def find_chrome():
 class Chrome:
     """Use it in a `with`: that ends the browser and removes what it wrote."""
 
+    _runs_only_unsandboxed = set()  # paths
+
     def __init__(self, path, *options):
-        try:
-            self._start(path, options)
-        except ChromeProblem:
-            # Some Linux systems don't let a browser that wasn't installed as a package shut its
-            # pages in. Ours only ever opens this tool's own page.
-            self._start(path, (*options, "--no-sandbox"))
+        if path not in self._runs_only_unsandboxed:
+            try:
+                return self._start(path, options)
+            except ChromeProblem:
+                # Some Linux systems don't let a browser that wasn't installed as a package shut
+                # its pages in. Ours only ever opens this tool's own page.
+                pass
+        self._start(path, (*options, "--no-sandbox"))
+        self._runs_only_unsandboxed.add(path)
 
     def _start(self, path, options):
         self._folder = tempfile.mkdtemp(prefix="sketch-chrome-")
@@ -173,14 +178,19 @@ class Chrome:
         answer, self._unread = self._unread.split(b"\0", 1)
         return json.loads(answer)
 
-    def open_tab(self):
-        target = self.call("Target.createTarget", url="about:blank")["targetId"]
-        session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        return Tab(self, session)
+    def open_tab(self, beside=None):
+        """A Tab that shares no storage with others, or that of the tab `beside`."""
+        # Such a context is also a second quicker: Chrome's first request in the ordinary one waits
+        # for something it reads from its folder
+        context = beside.context if beside else self.call("Target.createBrowserContext")["browserContextId"]
+        target = self.call("Target.createTarget", url="about:blank", browserContextId=context)
+        session = self.call("Target.attachToTarget", targetId=target["targetId"], flatten=True)
+        return Tab(self, session["sessionId"], context)
 
 
 class Tab:
-    def __init__(self, chrome, session):
+    def __init__(self, chrome, session, context):
+        self.context = context
         self._chrome = chrome
         self._session = session
         self.call("Page.enable")

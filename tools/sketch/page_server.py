@@ -86,15 +86,17 @@ class ShownIdea:
         self._sketches = {}
         self._views = {}
         self._known_rounds = set()
+        self._looking = threading.Lock()
 
     def look(self):
         """Reads again what has changed on disk. True if that changed the state."""
-        state = self._read()
-        if state == self.state:
-            return False
-        self.state = state
-        self.changes += 1
-        return True
+        with self._looking:
+            state = self._read()
+            if state == self.state:
+                return False
+            self.state = state
+            self.changes += 1
+            return True
 
     def _read(self):
         idea = self.idea
@@ -406,14 +408,15 @@ class Handler(BaseHTTPRequestHandler):
         self._tell("event: tool\ndata: %s\n\n" % json.dumps(self.pages.fingerprint))
         self.pages.connect(shown, pages=1)
         try:
+            shown.look()  # Nobody may have looked since the last page left
             told = 0
             quiet_since = time.monotonic()
             while not self.pages.stopping and not self._gone():
                 with self.pages.changed:
-                    if shown.changes == told or shown.state is None:
+                    if shown.changes == told:
                         self.pages.changed.wait(1)
                     state, changes = shown.state, shown.changes
-                if state is not None and changes != told:
+                if changes != told:
                     told = changes
                     self._tell("data: %s\n\n" % json.dumps(state, ensure_ascii=False))
                     quiet_since = time.monotonic()
