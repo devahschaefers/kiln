@@ -32,21 +32,21 @@ export function menus() {
       </div>`}`;
 }
 
-function aboutSongs(target, { first, playlist, removing, link = true } = {}) {
+function aboutSongs(target, { first, playlist, likeKeys, isInQueue } = {}) {
   const songs = songsOf(target);
   const [song] = songs;
   const liked = songs.every(isLiked);
   return [
     ...first,
     "divider",
-    [liked ? "Remove from Liked Songs" : "Save to Liked Songs", `toggle-like ${target}`],
+    [liked ? "Remove from Liked Songs" : "Save to Liked Songs", `toggle-like ${target}`, { keys: likeKeys }],
     ["Add to playlist", `choose-playlist ${target}`, { opens: true }],
-    playlist && ["Remove from this playlist", `remove-from-playlist ${playlist} ${target}`, { keys: "⌫" }],
+    playlist && ["Remove from this playlist", `remove-from-playlist ${playlist} ${target}`],
     songs.length === 1 && "divider",
-    songs.length === 1 && address.page !== `album/${song.album.id}` && ["Go to album", `go album/${song.album.id}`],
-    ...(songs.length === 1 ? song.artists.filter((artist) => address.page !== `artist/${artist.id}`).map((artist) => [song.artists.length > 1 ? `Go to ${artist.name}` : "Go to artist", `go artist/${artist.id}`]) : []),
-    link && songs.length === 1 && "divider",
-    link && songs.length === 1 && ["Copy song link", "copy-link"],
+    songs.length === 1 && (isInQueue || address.page !== `album/${song.album.id}`) && ["Go to album", `go album/${song.album.id}`],
+    ...(songs.length === 1 ? song.artists.filter((artist) => isInQueue || address.page !== `artist/${artist.id}`).map((artist) => [song.artists.length > 1 ? `Go to ${artist.name}` : "Go to artist", `go artist/${artist.id}`]) : []),
+    !isInQueue && songs.length === 1 && "divider",
+    songs.length === 1 && ["Copy song link", "copy-link"],
   ];
 }
 
@@ -90,8 +90,8 @@ const kinds = {
   playing() {
     const { song, context } = player;
     const place = context && placeAt(context);
-    return aboutSongs(`song:${song.id}`, { first: [
-      [place ? `Show in ${place.name}` : "Show in album", `reveal ${song.id}`, { keys: "⌘J" }],
+    return aboutSongs(`song:${song.id}`, { likeKeys: "⌘S", first: [
+      [place && context !== `album/${song.album.id}` ? `Show in ${place.name}` : "Show in album", `reveal ${song.id}`, { keys: "⌘J" }],
       ["Play next", `play-next song:${song.id}`],
       ["Add to queue", `add-to-queue song:${song.id}`],
     ] });
@@ -99,7 +99,7 @@ const kinds = {
   queued(at) {
     const song = songQueuedAt(at);
     if (!song) return null;
-    return aboutSongs(`song:${song.id}`, { first: at.startsWith("now") ? [["Play next", `play-next song:${song.id}`], ["Add to queue", `add-to-queue song:${song.id}`]] : [
+    return aboutSongs(`song:${song.id}`, { isInQueue: true, first: at.startsWith("now") ? [["Play next", `play-next song:${song.id}`], ["Add to queue", `add-to-queue song:${song.id}`]] : [
       ["Play", `play-queued ${at}`, { keys: "↩" }],
       ["Move to top", `move-queued top ${at}`, { keys: "⌥↩" }],
       ["Move to bottom", `move-queued bottom ${at}`, { keys: "⇧↩" }],
@@ -108,26 +108,24 @@ const kinds = {
       player.queued.length > 0 && ["Clear queue", "clear-queue"],
     ] });
   },
-  devices: () => DEVICES.map((device) => [device.name, `use-device ${device.id}`, { on: device === player.device, icon: device.kind, note: device.note }]),
-  sort: () => sortsHere().map((sort) => [sort, `sort-by ${sort}`, { on: sort === sortNow() }]),
+  devices: () => DEVICES.map((device) => [device.name + (device.isHere ? " (this Mac)" : ""), `use-device ${device.id}`, { chosen: device === player.device }]),
+  sort: () => sortsHere().map((sort) => [sort, `sort-by ${sort}`, { chosen: sort === sortNow() }]),
 };
 
 const playlistsToAddTo = (target) => [
-  ["Back", "stop-choosing"], "divider",
+  ["Add to playlist", "stop-choosing", { icon: "chevron-left" }], "divider",
   ["New playlist", `new-playlist ${target}`],
   ...library().playlists.filter((playlist) => playlist.editable).map((playlist) => [playlist.name, `add-to-playlist ${playlist.id} ${target}`]),
 ];
 
-/** Where it was opened, but whole and 8 px inside the window; over its button for the devices */
+/** Where it was opened, but whole and 8 px inside the window; the sort ends under its button's right end */
 whenDrawn(() => {
   const menu = document.querySelector(".context-menu");
   if (!menu) return;
   const [x, y] = (address.options.at ?? "300,200").split(",").map(Number);
-  const isAbove = address.options.menu === "devices", isLeft = isAbove || address.options.menu === "sort";
-  const left = isLeft ? x - menu.offsetWidth : x;
-  const top = isAbove ? y - menu.offsetHeight - 8 : y;
+  const left = address.options.menu === "sort" ? x - menu.offsetWidth : x;
   menu.style.left = `${Math.max(Math.min(left, innerWidth - menu.offsetWidth - 8), 8)}px`;
-  menu.style.top = `${Math.max(Math.min(top, innerHeight - menu.offsetHeight - 8), 8)}px`;
+  menu.style.top = `${Math.max(Math.min(y, innerHeight - menu.offsetHeight - 8), 8)}px`;
 });
 
 export function closeMenu() {

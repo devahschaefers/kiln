@@ -9,22 +9,23 @@ import { clock, isLiked } from "../library.js";
 import * as playing from "../player.js";
 import { player, whenTimePasses } from "../player.js";
 import { tintOf } from "../colour.js";
+import { isWithoutMusic } from "./states.js";
 import { justQueued } from "../song-actions.js";
 import { cover, glyphButton, icon, playButton, toggleButton, transportButton } from "../widgets.js";
 
 export function bar() {
   if (address.page === "now-playing") return null;
-  const { song } = player;
+  const song = isWithoutMusic() ? null : player.song;
   const over = address.page === "lyrics";
   return html`
-    <div class="bar ${over && "over-lyrics"} ${!song && "nothing-loaded"}" data-name="Player bar" style="--tint:${song && !over ? tintOf(song.album.cover.main).bar : "var(--bg)"}">
-      ${song ? nowPlaying(song) : resume()}
+    <div class="bar ${over && "over-lyrics"} ${!song && !isWithoutMusic() && "nothing-loaded"}" data-name="Player bar" style="--tint:${song && !over ? tintOf(song.album.cover.main).bar : "var(--bg)"}">
+      ${song ? nowPlaying(song) : isWithoutMusic() ? html`<div class="now"></div>` : resume()}
       ${transport(song)}
       <div class="bar-end">
         ${toggleButton("Lyrics  L", "mic-vocal", "toggle-lyrics", { box: 32, on: over, inert: !song })}
         <span class="queue-button">${toggleButton("Queue  Q", "list-music", "toggle-queue", { box: 32, on: player.isQueueOpen })}
           ${justQueued.length > 0 && !player.isQueueOpen && html`<span class="just-queued" data-key="+${justQueued[0].id}">+${justQueued.length}</span>`}</span>
-        ${toggleButton("Devices", "monitor-speaker", "open-devices", { box: 32, on: player.device.note == null })}
+        ${!isWithoutMusic() && toggleButton("Devices", "monitor-speaker", "open-devices", { box: 32, on: !player.device.isHere })}
         ${volume()}
       </div>
     </div>`;
@@ -36,7 +37,7 @@ const nowPlaying = (song) => html`
     <span class="text">
       <span class="title truncated" data-do="reveal ${song.id}" data-name="Playing song title">${song.name}</span>
       <span class="artists truncated">${song.artists.map((artist, i) => html`${i > 0 && ", "}<a class="link" data-do="go artist/${artist.id}" data-name="Artist link">${artist.name}</a>`)}</span>
-      ${player.device.note == null && html`<span class="elsewhere">${icon(player.device.kind, 12)}<span class="truncated">Playing on ${player.device.name}</span></span>`}
+      ${!player.device.isHere && html`<span class="elsewhere">${icon(player.device.kind, 12)}<span class="truncated">Playing on ${player.device.name}</span></span>`}
     </span>
     ${glyphButton(isLiked(song) ? "Remove from Liked Songs  ⌘S" : "Save to Liked Songs  ⌘S", isLiked(song) ? "heart-fill" : "heart", `toggle-like song:${song.id}`, { kind: "glyph-button heart", on: isLiked(song), box: 28, glyph: 16 })}
   </div>`;
@@ -50,17 +51,20 @@ function resume() {
     </button></div>`;
 }
 
-const transport = (song) => html`
+function transport(song) {
+  const inert = isWithoutMusic();
+  return html`
   <div class="transport">
     <div class="transport-buttons">
-      ${toggleButton("Shuffle", "shuffle", "toggle-shuffle", { box: 32, on: player.shuffle })}
-      ${transportButton("Previous  ⌘←", "previous-fill", "previous", { box: 32 })}
-      ${playButton("toggle-play", 36, player.playing)}
-      ${transportButton("Next  ⌘→", "next-fill", "next", { box: 32 })}
-      ${toggleButton({ off: "Repeat", all: "Repeat one", one: "Repeat off" }[player.repeat], player.repeat === "one" ? "repeat-1" : "repeat", "step-repeat", { box: 32, on: player.repeat !== "off" })}
+      ${toggleButton("Shuffle", "shuffle", "toggle-shuffle", { inert, box: 32, on: player.shuffle })}
+      ${transportButton("Previous  ⌘←", "previous-fill", "previous", { inert, box: 32 })}
+      ${playButton("toggle-play", 36, player.playing, { inert })}
+      ${transportButton("Next  ⌘→", "next-fill", "next", { inert, box: 32 })}
+      ${toggleButton({ off: "Repeat", all: "Repeat one", one: "Repeat off" }[player.repeat], player.repeat === "one" ? "repeat-1" : "repeat", "step-repeat", { inert, box: 32, on: player.repeat !== "off" })}
     </div>
     ${song && seekRow(song)}
   </div>`;
+}
 
 /** The time, the line to seek on, the length. The clock moves it by itself (below). */
 export const seekRow = (song) => html`
@@ -143,5 +147,5 @@ actions({
   "toggle-lyrics": () => (address.page === "lyrics" ? uncover() : player.song && coverWindow("lyrics")),
   "open-now-playing": () => coverWindow("now-playing"),
   "close-over-window": uncover,
-  "open-devices": (_, event, element) => { const { right, top } = element.getBoundingClientRect(); change({ menu: "devices", at: `${Math.round(right)},${Math.round(top)}` }); },
+  "open-devices": (_, event) => change({ menu: "devices", at: `${event.clientX},${event.clientY}` }),
 });

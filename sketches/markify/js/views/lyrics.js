@@ -41,7 +41,7 @@ export function lyricsPage() {
     </div>`;
 }
 
-const closeButton = () => html`<button class="over-window-button close-lyrics" data-do="toggle-lyrics" data-tip="Close  esc" aria-label="Close" data-name="Close button">${icon("x", 16)}</button>`;
+const closeButton = () => html`<button class="over-window-button close-lyrics" data-do="toggle-lyrics" data-tip="Close  esc" aria-label="Close" data-name="Close button">${icon("minimize", 16)}</button>`;
 
 function lineOf(line, i, kind) {
   if (line.isRest) return html`<div class="rest ${line.isRight && "right"}" data-line-at="${i}">${kind !== "plain" && html`<i></i><i></i><i></i>`}</div>`;

@@ -4,6 +4,7 @@ import { actions, when } from "../actions.js";
 import { address, change, changeWhileTyping, nameInPage } from "../address.js";
 import { albumCard, artistCard, grid, likedCard, playlistCard } from "../cards.js";
 import { focusOn } from "../draw.js";
+import { isFolderOpen } from "../folders.js";
 import { html } from "../html.js";
 import { count, followedArtists, library, playlistTree, savedAlbums } from "../library.js";
 import { noSongsOnPage } from "../rows.js";
@@ -65,18 +66,16 @@ function playlists(filter, as) {
   const loose = [likedCard(), ...tree.filter((one) => one.playlist).map((one) => playlistCard(one.playlist))];
   if (as === "list") return html`${listRow(loose[0])}${listOf(tree, 0)}`;
   const folders = tree.filter((one) => one.folder);
-  return html`${folders.map((one) => folderRow(one, 0, as))}<div class="loose ${isOpen(folders.at(-1)?.path) && "after-open"}">${grid(loose)}</div>`;
+  return html`${folders.map((one) => folderRow(one, 0, as))}<div class="loose ${isFolderOpen(folders.at(-1)?.path) && "after-open"}">${grid(loose)}</div>`;
 }
 
-const isOpen = (path) => (address.options.folder ?? "").split(",").some((open) => open === path);
-
 function folderRow({ folder, path, many, inside }, depth, as) {
-  const open = isOpen(path);
+  const open = isFolderOpen(path);
   return html`
-    <button class="folder-row" style="--depth:${depth}" data-key="folder:${path}" data-do="toggle-library-folder ${path}" data-name="${folder} folder">
+    <button class="folder-row" style="--depth:${depth}" data-key="folder:${path}" data-do="toggle-folder ${path}" data-name="${folder} folder">
       ${folderTile(40)}<span class="text"><span class="title truncated">${folder}</span><span class="subtitle">${count(many, "playlist")}</span></span>${icon(open ? "chevron-down" : "chevron-right", 15)}
     </button>
-    ${open && (as === "list" ? listOf(inside, depth + 1) : html`${grid(inside.filter((one) => one.playlist).map((one) => playlistCard(one.playlist)))}${inside.filter((one) => one.folder).map((one) => folderRow(one, depth + 1, as))}`)}`;
+    ${open && (as === "list" ? listOf(inside, depth + 1) : html`<div class="folder-cards">${grid(inside.filter((one) => one.playlist).map((one) => playlistCard(one.playlist)))}</div>${inside.filter((one) => one.folder).map((one) => folderRow(one, depth + 1, as))}`)}`;
 }
 
 const listOf = (tree, depth) => tree.map((one) => (one.folder ? folderRow(one, depth, "list") : listRow(playlistCard(one.playlist), depth)));
@@ -94,14 +93,10 @@ const nothing = (filter) => html`
 when("input", ".filter-field", (field) => changeWhileTyping({ filter: field.value || null }));
 
 actions({
-  "go-tab": (tab) => { const { as } = address.options; address.page = `library/${tab}`; change({ as, filter: null, sort: null, folder: null, scroll: null }); },
+  "go-tab": (tab) => { const { as } = address.options; address.page = `library/${tab}`; change({ as, filter: null, sort: null, scroll: null }); },
   "show-as": (as) => change({ as: as === "grid" ? null : as }),
   "open-sort": (_, event, element) => { const { right, bottom } = element.getBoundingClientRect(); change({ menu: "sort", at: `${Math.round(right)},${Math.round(bottom + 4)}` }); },
   "sort-by": (sort) => change({ sort: sort === sortsHere()[0] ? null : sort, menu: null, at: null }),
-  "toggle-library-folder"(path) {
-    const open = (address.options.folder ?? "").split(",").filter(Boolean);
-    change({ folder: (open.includes(path) ? open.filter((one) => one !== path) : [...open, path]).join(",") || null });
-  },
 });
 
 export const focusFilter = () => { focusOn(".filter-field"); change({}); };

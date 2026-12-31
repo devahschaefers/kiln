@@ -22,7 +22,7 @@ export function nowPlayingPage() {
         ${cover(song.album, 516, { fluid: true })}
         <h1 class="name truncated" data-do="reveal ${song.id}" data-name="Playing song title">${song.name}</h1>
         <div class="under-name truncated"><span class="artists">${song.artists.map((artist, i) => html`${i > 0 && ", "}<a class="link" data-do="go artist/${artist.id}" data-name="Artist link">${artist.name}</a>`)}</span><span class="dot">·</span><a class="link" data-do="go album/${song.album.id}" data-name="Album link">${song.album.name}</a></div>
-        <div class="seek" data-name="Progress">${line("seek", player.at / song.ms, "Progress bar")}<div class="times"><span data-time="elapsed">${clock(player.at)}</span><span>${clock(song.ms)}</span></div></div>
+        <div class="progress" data-name="Progress">${line("seek", player.at / song.ms, "Progress bar")}<div class="times"><span data-time="elapsed">${clock(player.at)}</span><span>${clock(song.ms)}</span></div></div>
         <div class="transport-buttons" data-name="Transport">
           ${toggleButton("Shuffle", "shuffle", "toggle-shuffle", { box: 36, on: player.shuffle })}
           ${transportButton("Previous  ⌘←", "previous-fill", "previous", { box: 44 })}
@@ -40,5 +40,5 @@ export function nowPlayingPage() {
 const corner = () => html`
   <div class="corner">
     <button class="over-window-button" data-do="toggle-lyrics" data-tip="Lyrics  L" aria-label="Lyrics" data-name="Lyrics button">${icon("mic-vocal", 16)}</button>
-    <button class="over-window-button" data-do="close-over-window" data-tip="Close  F" aria-label="Close" data-name="Close button">${icon("minimize", 16)}</button>
+    <button class="over-window-button" data-do="close-over-window" data-tip="Close  esc" aria-label="Close" data-name="Close button">${icon("minimize", 16)}</button>
   </div>`;

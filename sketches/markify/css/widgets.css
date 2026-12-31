@@ -30,7 +30,7 @@
 /* Buttons with words */
 .text-action { flex: none; height: var(--button-small); padding: 0 var(--button-pad); border-radius: 7px; font-size: 13px; color: var(--dim); white-space: nowrap; }
 .text-action:hover { background: var(--veil-hover); color: var(--ink); }
-.text-action.accented { color: var(--accent); }
+.text-action.accented:hover, .pill .text-action.accented { color: var(--accent); }
 .primary-button { height: var(--button); min-width: 76px; padding: 0 18px; border-radius: 8px; font-size: 13.5px; font-weight: 600; text-align: center; background: var(--accent); color: var(--on-accent); }
 .primary-button:hover { background: var(--accent-hover); }
 .primary-button:disabled { background: var(--line-strong); color: var(--label); }
@@ -56,6 +56,7 @@ mark { background: none; color: var(--ink); font-weight: 600; }
   position: absolute; left: 5%; bottom: 5%; width: clamp(26px, 16cqw, 40px); aspect-ratio: 1; border-radius: 50%;
   display: grid; place-items: center; background: rgb(0 0 0 / .55); color: var(--accent); --glyph: clamp(13px, 8cqw, 20px);
 }
+.liked-cover.without-songs { place-items: center; grid-template: 1fr / 1fr; background: rgb(111 157 240 / .32); color: var(--accent-light); }
 .folder-tile { flex: none; display: grid; place-items: center; background: var(--veil-hover-strong); color: var(--quiet); }
 
 /* Lines to seek on: the volume and the time */
@@ -70,13 +71,13 @@ mark { background: none; color: var(--ink); font-weight: 600; }
 .popover { background: var(--popover); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--popover-shadow); padding: 8px 0; font-size: 13.5px; }
 .popover-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 16px; color: var(--body); }
 .popover-item .truncated { flex: 1; }
-.popover-item .note { color: var(--meta); }
 .popover-item:hover, .popover-item.at { background: var(--hover-strong); color: var(--ink); }
-.popover-item.on { color: var(--ink); }
 .popover-item > .icon { color: var(--quiet); }
+.popover-item > .icon:first-child { margin-right: 4px; }
+.popover-item:has(> .icon:first-child) { color: var(--meta); }
 .popover-divider { height: 1px; margin: 8px 0; background: var(--edge); }
 .popover-label { padding: 4px 16px 6px; font-size: 10.5px; font-weight: 500; text-transform: uppercase; color: var(--label); }
-.check-mark { color: var(--accent); }
+.check-mark { flex: none; width: 16px; color: var(--accent); }
 .menu-backdrop { position: fixed; inset: 0; }
 .context-menu { position: fixed; width: 220px; max-height: calc(100vh - 16px); overflow: hidden auto; scrollbar-width: none; }
 

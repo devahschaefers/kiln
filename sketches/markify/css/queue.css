@@ -2,10 +2,11 @@
 
 #queue { background: linear-gradient(var(--veil-panel), var(--veil-panel)); }
 @media (max-width: 811px) { #queue { background: var(--panel); } }
-.queue { height: 100%; overflow: hidden auto; scrollbar-width: none; padding: 54px 20px 24px; }
+.queue { height: 100%; display: flex; flex-direction: column; overflow: hidden auto; scrollbar-width: none; padding: 54px 20px 24px; }
+.queue-head, .queue-row { flex: none; }
 .queue-head { display: flex; align-items: center; justify-content: space-between; }
-/* (26 elsewhere: in the app the queue's long list squeezes them to their text) */
-.queue .section-row { height: 22px; }
+/* A list longer than the window squeezes its headings to their text, as in the app */
+.queue .section-row { flex: 0 1 26px; min-height: 22px; height: auto; }
 .queue-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: linear-gradient(transparent, var(--panel)); pointer-events: none; }
 .queue-empty { padding-top: 24px; font-size: 13px; line-height: 20px; color: var(--label); }
 

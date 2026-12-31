@@ -59,12 +59,13 @@
 .library-row, .folder-row { width: calc(100% + 20px); margin: 0 -10px; padding: 0 10px 0 calc(10px + 24px * var(--depth, 0)); }
 .folder-row > .icon { color: var(--quiet); }
 .library-row .trail-value { min-width: 44px; text-align: right; font-size: 13px; color: var(--meta); }
+.folder-cards { margin: 6px 0 12px; }
 .loose { margin-top: 12px; }
 .loose.after-open { margin-top: 12px; padding-top: 24px; border-top: 1px solid var(--edge); }
 
 /* Before there is anything */
 .one-below-another { display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 12.5px; color: var(--meta); }
-.set-up { max-width: 560px; }
+.set-up { max-width: calc(560px + 2 * var(--page-x)); }
 .set-up .reason { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--body); }
 .set-up ol { list-style: none; margin: 22px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .set-up li { display: flex; gap: 16px; padding: 10px 0; }
@@ -73,5 +74,5 @@
 .set-up .detail { display: block; font-size: 13px; line-height: 20px; color: var(--quiet); }
 .set-up .where { margin-top: 18px; font-size: 13px; color: var(--label); }
 .set-up code { display: block; margin-top: 8px; padding: 10px 14px; border-radius: 8px; background: var(--veil-hover); font-family: var(--mono); font-size: 12.5px; color: var(--ink); -webkit-user-select: text; user-select: text; }
-.set-up .note { display: flex; align-items: center; gap: 8px; margin: 22px 0 18px; font-size: 12.5px; color: var(--meta); }
+.set-up .note { white-space: nowrap; display: flex; align-items: center; gap: 8px; margin: 22px 0 18px; font-size: 12.5px; color: var(--meta); }
 .set-up .text-action { margin-left: calc(0px - var(--button-pad)); }

@@ -2,10 +2,14 @@
 // (views/states.rs)
 
 import { actions } from "../actions.js";
+import { isPage } from "../address.js";
 import { html } from "../html.js";
 import { noSongsOnPage } from "../rows.js";
 import { done } from "../song-actions.js";
 import { icon, message, outlineButton, textAction } from "../widgets.js";
+
+/** No playlists in the sidebar and nothing to play */
+export const isWithoutMusic = () => isPage("sign-in") || isPage("empty-library");
 
 export function signInPage() {
   noSongsOnPage();
@@ -32,7 +36,7 @@ export function setUpPage() {
       <p class="where">In Terminal, in the Markify folder:</p>
       <code data-name="Command">cargo run -p markify-cli -- playback setup</code>
       <p class="note">${icon("info", 14)}<span>Pairing moves what's playing to Markify once, at volume 0. Markify never takes over your other devices.</span></p>
-      ${textAction("Back to your library", "go library/playlists", "accented")}
+      ${textAction("Back to your library", "go-back", "accented")}
     </div>`;
 }
 

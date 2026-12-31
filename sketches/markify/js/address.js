@@ -8,13 +8,14 @@
 //          now-playing   lyrics   set-up   sign-in   empty-library
 // Options of a page
 //   rows      the rows selected in its list: 3 or 2-5,8
-//   q         the words searched for          filter, sort, as (grid or list), folder: the library's
+//   q         the words searched for          filter, sort, as (grid or list): the library's
 //   scroll    how far down it is (only to begin with: to link to a place on a page)
 //   menu      an open menu, and `at` where it is: x,y (views/menus.js)
 //   palette   ⌘K is open, with these words
 //   dialog    new-playlist, edit:<playlist>, delete:<playlist>, sign-out
 //   update    ready: the pill of an update
 // What plays: song, t (seconds), context, queued, shuffle, repeat, volume, device, queue (the panel)
+// Everywhere: folders, the playlist folders that are open (js/folders.js)
 //
 // `address` is the truth; the hash follows it.
 
@@ -83,16 +84,17 @@ export const isPage = (kind) => address.page.split("/")[0] === kind;
 export const whenArriving = (task) => arriving.push(task);
 
 /** Options that belong to no page: `save` gives them, `load` takes them from a hash someone else wrote */
-export const alsoInHash = ({ names, save, load }) => { others = { names, save, load }; };
-let others = null;
+export const alsoInHash = ({ names, save, load }) => others.push({ names, save, load });
+const others = [];
 
 /** Read the hash, now and whenever someone else changes it: the back button, a link, a bookmark */
 export function followHash() {
   const follow = () => {
     const { page, options } = read(location.hash.replace(/^#\/?/, "") || "home");
-    const theirs = Object.fromEntries(others.names.map((name) => [name, options[name]]));
-    for (const name of others.names) delete options[name];
-    others.load(theirs);
+    for (const { names, load } of others) {
+      load(Object.fromEntries(names.map((name) => [name, options[name]])));
+      for (const name of names) delete options[name];
+    }
     set(page, options);
     knownHash = location.hash;
     arrive();
@@ -142,7 +144,7 @@ export function write() {
   }
 }
 
-const hash = () => "#/" + pageWith(address.page, { ...address.options, ...others.save() });
+const hash = () => "#/" + pageWith(address.page, { ...address.options, ...Object.assign({}, ...others.map(({ save }) => save())) });
 
 function pageWith(page, options) {
   const given = Object.entries(options).filter(([, value]) => value != null);

@@ -29,10 +29,10 @@ export const outlineButton = (name, does) => html`<button class="outline-button"
 /** A heading over a part of a page, with what can be done at its right end */
 export const sectionRow = (name, after, kind) => html`<div class="section-row ${kind}"><h2 data-name="${name} heading">${name}</h2>${after}</div>`;
 
-export const popoverItem = (name, does, { on, keys, icon: shape, opens, note } = {}) => html`
-  <button class="popover-item ${on && "on"}" data-do="${does}" data-name="${name} menu item">
-    ${shape && icon(shape, 15)}<span class="truncated">${name}${note && html` <span class="note">(${note})</span>`}</span>
-    ${keys && html`<span class="key-hint">${keys}</span>`}${on && html`<span class="check-mark">✓</span>`}${opens && icon("chevron-right", 13)}
+export const popoverItem = (name, does, { chosen, keys, icon: shape, opens } = {}) => html`
+  <button class="popover-item ${chosen && "chosen"}" data-do="${does}" data-name="${name} menu item">
+    ${chosen != null && html`<span class="check-mark">${chosen && "✓"}</span>`}${shape && icon(shape, 13)}<span class="truncated">${name}</span>
+    ${keys && html`<span class="key-hint">${keys}</span>`}${opens && icon("chevron-right", 13)}
   </button>`;
 
 export const keyHint = (keys) => html`<span class="key-hint">${keys}</span>`;
@@ -41,10 +41,12 @@ export const keyHint = (keys) => html`<span class="key-hint">${keys}</span>`;
 
 const corner = (size) => (size <= 48 ? 4 : size <= 120 ? 6 : 8);
 
-/** The cover of an album, a playlist or an artist, `size` points wide; without one a tile with a note */
+/** The cover of an album, a playlist or an artist, `size` points wide; without one a tile with a note.
+    "liked" is Liked Songs, "liked-none" the same without a song in it. */
 export function cover(thing, size, { round, name = "Cover", fluid } = {}) {
   const box = `${fluid ? "" : `width:${size}px;height:${size}px;`}border-radius:${round ? "50%" : `${corner(size)}px`}`;
   if (thing === "liked") return likedCover(size, box, fluid);
+  if (thing === "liked-none") return html`<span class="cover liked-cover without-songs" data-name="Liked Songs cover" style="${box}">${icon("heart", Math.max(size * 0.42, 11))}</span>`;
   if (thing.cover) return html`<img class="cover ${fluid && "fluid"}" src="${pictureOf(thing.cover)}" alt="" draggable="false" data-name="${name}" style="${box}">`;
   return html`<span class="cover missing ${fluid && "fluid"}" data-name="${name}" style="${box}">${icon(round ? "user" : "music", Math.max(size * 0.34, 12))}</span>`;
 }

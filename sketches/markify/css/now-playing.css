@@ -5,7 +5,7 @@
   --side: clamp(160px, min(100vh - 384px, 40vw), 620px);
   position: absolute; inset: 0; overflow: hidden; background: var(--bg);
 }
-.blurred { position: absolute; inset: -20%; filter: blur(110px) saturate(1.25) brightness(.36); animation: appear 1.8s; }
+.blurred { position: absolute; inset: -20%; filter: blur(150px) saturate(1.25) brightness(.27); animation: appear 1.8s; }
 .blurred img { position: absolute; width: 100%; height: 100%; object-fit: fill; animation: wander 67s ease-in-out infinite alternate; }
 .blurred img + img { opacity: .5; transform: scale(-1.2, 1.2); animation: none; }
 @keyframes wander { to { transform: translate(5%, -4%) scale(1.1); } }
@@ -19,8 +19,8 @@ body:not(.is-playing) .blurred img { animation-play-state: paused; }
 .now-playing .under-name { align-self: stretch; margin-top: 4px; height: 22px; font-size: 15px; line-height: 22px; color: var(--dim); }
 .now-playing .under-name .artists { color: var(--body); }
 .now-playing .dot { margin: 0 7px; color: var(--label); }
-.now-playing .seek { align-self: stretch; margin-top: 26px; height: 30px; }
-.now-playing .seek .line > .track { background: rgb(255 255 255 / .16); }
+.now-playing .progress { align-self: stretch; margin-top: 26px; height: 30px; }
+.now-playing .line > .track { background: rgb(255 255 255 / .16); }
 .now-playing .line .knob { width: 12px; height: 12px; }
 .now-playing .times { display: flex; justify-content: space-between; height: 16px; font-size: 11.5px; line-height: 16px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .now-playing .transport-buttons { margin-top: 14px; height: 56px; gap: 22px; }
@@ -35,13 +35,13 @@ body:not(.is-playing) .blurred img { animation-play-state: paused; }
 
 .next-up { position: absolute; right: 32px; bottom: 36px; width: 260px; }
 .next-up .label { padding: 0 8px; margin-bottom: 4px; font-size: 12px; color: var(--meta); }
-.next-row { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 8px; }
+.next-row { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 8px; }
 .next-row:nth-child(2) { opacity: .9; } .next-row:nth-child(3) { opacity: .7; } .next-row:nth-child(4) { opacity: .5; }
-.next-row .text { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.next-row .text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .next-row .title { font-size: 13px; color: var(--strong); }
 .next-row .artists { font-size: 12px; color: var(--meta); }
 @media (max-width: 1100px) { .next-up { display: none; } }
 
 /* Left alone while it plays, only the cover and the name stay */
-.now-playing :is(.seek, .transport-buttons, .corner, .playing-from, .next-up) { transition: opacity .24s; }
-.resting .now-playing :is(.seek, .transport-buttons, .corner, .playing-from, .next-up) { opacity: 0; transition: opacity 1.4s; }
+.now-playing :is(.progress, .transport-buttons, .corner, .playing-from, .next-up) { transition: opacity .24s; }
+.resting .now-playing :is(.progress, .transport-buttons, .corner, .playing-from, .next-up) { opacity: 0; transition: opacity 1.4s; }
