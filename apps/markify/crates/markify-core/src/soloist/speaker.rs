@@ -45,8 +45,6 @@ pub struct SpeakerStatus {
     pub connected: bool,
     /// Soloist says it's the account's active device
     pub active: Option<bool>,
-    /// Soloist says it plays, or is about to
-    pub playing: bool,
     /// What Soloist holds, once it has said: the item loaded, or None
     pub holds: Option<Option<String>>,
 }
@@ -161,9 +159,9 @@ fn problem_of(health: Option<String>, logged_in: Option<bool>, login_failed: boo
 }
 
 fn status_of(shared: &Shared) -> SpeakerStatus {
-    let (logged_in, volume, active, playing, holds) = {
+    let (logged_in, volume, active, holds) = {
         let t = shared.tracker();
-        (t.signed_in(), t.volume(), t.active(), t.playing(), t.holds().map(|h| h.map(str::to_string)))
+        (t.signed_in(), t.volume(), t.active(), t.holds().map(|h| h.map(str::to_string)))
     };
     let (device_id, name) = (own_id(shared), shared.speaker_name());
     let login_failed = shared.supervisor.as_ref().is_some_and(|s| s.login_failed());
@@ -177,7 +175,6 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
         volume: volume.map_or(0., |v| f32::from(v) / 100.),
         connected: shared.connected(),
         active,
-        playing,
         holds,
     }
 }
@@ -193,7 +190,9 @@ impl crate::connect::player::Speaker for Speaker {
             signed_out: s.signed_out,
             volume: s.volume,
             active: s.active,
-            playing: s.playing,
+            // Not in the status: only a rename asks, so starting or pausing
+            // a song is no change to tell of
+            playing: self.shared.tracker().playing(),
             holds: s.holds,
             starting: !s.connected,
         }
@@ -361,6 +360,23 @@ mod tests {
         wait("signed in", || s.status().logged_in == Some(true), || format!("{:?}", s.status()));
         wait("is_active known", || s.state().active.is_some(), || format!("{:?}", s.status()));
         assert_eq!(s.state().active, Some(false), "nothing plays on it");
+    }
+
+    /// Whether it plays is there to ask, but wakes nobody when it changes
+    #[test]
+    fn a_song_starting_or_pausing_is_no_change_to_tell_of() {
+        use crate::connect::player::Speaker as _;
+        let mock = MockSoloist::start(true);
+        let (s, changes) = speaker(&mock, true, 0.);
+        wait("signed in", || s.status().logged_in == Some(true) && s.state().active.is_some(), || format!("{:?}", s.status()));
+        std::thread::sleep(WATCH * 2);
+        let seen = changes.load(Ordering::SeqCst);
+        for (status, playing) in [("playing", true), ("paused", false)] {
+            mock.send_event(serde_json::json!({"type": "playback_changed", "status": status}));
+            wait(status, || s.state().playing == playing, || format!("{:?}", s.state()));
+            std::thread::sleep(WATCH * 2);
+        }
+        assert_eq!(changes.load(Ordering::SeqCst), seen);
     }
 
     #[test]
