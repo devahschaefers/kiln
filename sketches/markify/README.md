@@ -8,7 +8,7 @@ with any static server and open it:
 
 There is no sound. Time stands still until something is played, so pictures of a view stay the same.
 A reload brings back the library as it was; the view, what plays and the queue stay, since they are in
-the address.
+the address. (The page of a playlist made since then has nothing on it.)
 
 ## Where things are
 

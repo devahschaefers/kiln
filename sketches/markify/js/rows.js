@@ -60,8 +60,8 @@ function row(song, i, { lead, compact, by, hasAlbum, words, picked, isAt }) {
 
 // Selecting
 
-/** The numbers of the rows selected, counted from 1 */
-const selection = () => new Set(numbersIn(address.options.rows));
+/** The numbers of the rows selected, counted from 1. The address may name some the list hasn't. */
+const selection = () => new Set(numbersIn(address.options.rows).filter((number) => listed.songs[number - 1]));
 
 let cursorRow = null;
 let anchorRow = null;

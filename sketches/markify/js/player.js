@@ -251,7 +251,7 @@ export const stopAll = () => loadPlayer({});
 function loadPlayer({ song, t, context, queued, played, upcoming, shuffle, repeat, volume, device, queue }) {
   player.song = songWith(song) ?? null;
   player.playing = false;
-  player.at = Math.min(Number(t ?? 0) * 1000, (player.song?.ms ?? 0));
+  player.at = Math.min(Math.max(Number(t) || 0, 0) * 1000, (player.song?.ms ?? 0));
   player.context = !player.song || context === "none" ? null : context ?? `album/${player.song.album.id}`;
   player.queued = (queued ?? "").split(",").map(songWith).filter(Boolean);
   player.shuffle = shuffle === "on";
@@ -260,9 +260,9 @@ function loadPlayer({ song, t, context, queued, played, upcoming, shuffle, repea
   player.order = [...before, ...(upcoming ? songsWithNumbers(upcoming) : byItself.upcoming)];
   player.place = before.length - 1;
   queuesBefore = [];
-  player.repeat = repeat ?? "off";
+  player.repeat = ["all", "one"].includes(repeat) ? repeat : "off";
   player.muted = volume === "0";
-  player.volume = volume && volume !== "0" ? Number(volume) / 100 : 0.7;
+  player.volume = Math.min((Number(volume) || 70) / 100, 1);
   player.device = DEVICES.find((one) => one.id === device) ?? DEVICES[0];
   player.isQueueOpen = queue === "open";
 }

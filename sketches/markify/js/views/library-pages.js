@@ -20,8 +20,8 @@ export const SORTS = {
 const TABS = { playlists: "Playlists", albums: "Albums", artists: "Artists" };
 /** The tab that is open, or the first */
 export const libraryTab = () => (isPage("library") && nameInPage() in TABS ? nameInPage() : "playlists");
-export const sortNow = () => address.options.sort ?? SORTS[libraryTab()][0];
 export const sortsHere = () => SORTS[libraryTab()];
+export const sortNow = () => sortsHere().find((sort) => sort === address.options.sort) ?? sortsHere()[0];
 
 export function libraryPage() {
   noSongsOnPage();

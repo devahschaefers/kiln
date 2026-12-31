@@ -14,7 +14,7 @@ import { showToast } from "./views/toast.js";
 
 export function songsOf(target) {
   if (target === "selection") return selectedSongs();
-  if (target.startsWith("song:")) return target.slice(5).split(",").map(songWith);
+  if (target.startsWith("song:")) return target.slice(5).split(",").map(songWith).filter(Boolean);
   return placeAt(target)?.songs ?? [];
 }
 

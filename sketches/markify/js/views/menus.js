@@ -25,20 +25,23 @@ export function menus() {
   if (!menu) { addingTo = null; at = null; return null; }
   const [kind] = menu.split(":");
   const items = itemsNow();
+  if (!items) return null;
   let i = 0;
   return html`
     <div class="menu-backdrop" data-do="close-menu"></div>
-    ${items && html`
-      <div class="popover context-menu" data-name="${{ devices: "Devices menu", sort: "Sort menu", more: "More menu" }[kind] ?? "Right-click menu"}">
-        ${items.map((item) => (item === "divider" ? html`<div class="popover-divider"></div>` : popoverItem(item[0], item[1], { ...item[2], isAt: i++ === at })))}
-      </div>`}`;
+    <div class="popover context-menu" data-name="${{ devices: "Devices menu", sort: "Sort menu", more: "More menu" }[kind] ?? "Right-click menu"}">
+      ${items.map((item) => (item === "divider" ? html`<div class="popover-divider"></div>` : popoverItem(item[0], item[1], { ...item[2], isAt: i++ === at })))}
+    </div>`;
 }
 
-/** [name, action, { keys, chosen, opens, icon }] or "divider" */
+/** What the open menu is about may not be there, or no more: then nothing is open */
+whenDrawn(() => { if (address.options.menu && !itemsNow()) change({ menu: null, at: null }); });
+
+/** [name, action, { keys, chosen, opens, icon }] or "divider"; none when what the menu is about isn't there */
 function itemsNow() {
   const [kind, ...about] = address.options.menu.split(":");
   const items = addingTo ? playlistsToAddTo(addingTo) : kinds[kind]?.(about.join(":"));
-  return items?.filter(Boolean).filter((item, i, all) => item !== "divider" || (all[i - 1] !== "divider" && i > 0 && i < all.length - 1));
+  return items && items.filter(Boolean).filter((item, i, all) => item !== "divider" || (all[i - 1] !== "divider" && i > 0 && i < all.length - 1));
 }
 
 const goToAlbum = (album) => ["Go to album", `go album/${album.id}`];
@@ -64,6 +67,7 @@ const KEYS = { next: "⌥↩", last: "⇧↩" };
 
 function songMenu(target, play, rows) {
   const songs = songsOf(target);
+  if (!songs.length) return null;
   const [[, ...playing], ...others] = queueing(target, { play, keys: { ...KEYS, play: "↩" } });
   return [
     [songs.length > 1 ? `Play ${songs.length} songs` : "Play", ...playing], ...others,
@@ -77,17 +81,18 @@ function songMenu(target, play, rows) {
 const goToPage = (page) => [{ album: "Go to album", artist: "Go to artist", playlist: "Open playlist", liked: "Open Liked Songs", "liked-by": "Show liked songs" }[page.split("/")[0]], `go ${page}`];
 
 function pageMenu(page, keys) {
+  if (!placeAt(page)) return null;
   const [kind, id] = page.split(/\/(.*)/s);
   return [
     ...queueing(page, { play: `play ${page}`, keys }),
     "divider",
     goToPage(page),
     !kind.startsWith("liked") && ["Copy link", "copy-link"],
-    ...(kind === "playlist" && playlistWith(id)?.own ? ["divider", ...ownPlaylistMenu(id)] : []),
+    ...(kind === "playlist" && ownPlaylistMenu(id) ? ["divider", ...ownPlaylistMenu(id)] : []),
   ];
 }
 
-const ownPlaylistMenu = (id) => [["Edit details", `edit-playlist ${id}`], ["Delete playlist", `ask-to-delete ${id}`]];
+const ownPlaylistMenu = (id) => playlistWith(id)?.own && [["Edit details", `edit-playlist ${id}`], ["Delete playlist", `ask-to-delete ${id}`]];
 
 const kinds = {
   row(number) {
@@ -99,6 +104,7 @@ const kinds = {
   sidebar: (page) => pageMenu(page),
   recent(page) {
     const song = page.startsWith("song:") && songWith(page.slice(5));
+    if (!song && !placeAt(page)) return null;
     return [
       ...queueing(page, { play: `play ${page}`, keys: KEYS }),
       "divider",
@@ -151,7 +157,7 @@ const kinds = {
     ];
   },
   devices: () => DEVICES.map((device) => [device.name + (device.isHere ? " (this Mac)" : ""), `use-device ${device.id}`, { chosen: device === player.device }]),
-  sort: () => sortsHere().map((sort) => [sort, `sort-by ${sort}`, { chosen: sort === sortNow() }]),
+  sort: () => isPage("library") && sortsHere().map((sort) => [sort, `sort-by ${sort}`, { chosen: sort === sortNow() }]),
 };
 
 function playlistsToAddTo(target) {

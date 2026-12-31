@@ -1,10 +1,10 @@
 // Dialogs: a new playlist, a playlist's details, deleting one, signing out (views/playlist_dialog.rs,
 // account.rs). The address says which is open: dialog=new-playlist, edit:<id>, delete:<id>, sign-out
 
-import { leaveAccount } from "../account.js";
+import { isSignedIn, leaveAccount } from "../account.js";
 import { actions, when } from "../actions.js";
 import { address, change, forgetTrail, go, leaveForGood, whenArriving } from "../address.js";
-import { draw, focusOn } from "../draw.js";
+import { draw, focusOn, whenDrawn } from "../draw.js";
 import { html } from "../html.js";
 import * as library from "../library.js";
 import { playlistWith } from "../library.js";
@@ -18,13 +18,19 @@ let firstSongs = [];
 let nameTyped = null;
 
 export function dialogs() {
-  const { dialog } = address.options;
-  if (!dialog) return null;
-  const [kind, id] = dialog.split(":");
-  const playlist = playlistWith(id);
-  const box = { "new-playlist": () => details("New playlist", null, "Create"), edit: () => playlist && details("Edit details", playlist, "Save"), delete: () => playlist && ask(`Delete “${playlist.name}”?`, "Delete", `delete-playlist ${id}`, "danger"), "sign-out": () => ask("Sign out of Spotify?", "Sign out", "sign-out") }[kind]?.();
+  const box = boxNow();
   return box && html`<div class="scrim" data-do="dismiss-scrim">${box}</div>`;
 }
+
+function boxNow() {
+  if (!address.options.dialog || !isSignedIn()) return null;
+  const [kind, id] = address.options.dialog.split(":");
+  const playlist = playlistWith(id);
+  return { "new-playlist": () => details("New playlist", null, "Create"), edit: () => playlist && details("Edit details", playlist, "Save"), delete: () => playlist && ask(`Delete “${playlist.name}”?`, "Delete", `delete-playlist ${id}`, "danger"), "sign-out": () => ask("Sign out of Spotify?", "Sign out", "sign-out") }[kind]?.();
+}
+
+/** The address may ask for one about a playlist that isn't there: then nothing is open */
+whenDrawn(() => { if (address.options.dialog && !boxNow()) close(); });
 
 const buttons = (name, does, { kind, disabled } = {}) => html`<div class="buttons">${outlineButton("Cancel", "close-dialog")}${primaryButton(name, does, { kind, disabled })}</div>`;
 
