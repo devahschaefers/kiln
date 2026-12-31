@@ -76,7 +76,7 @@ function folderRow({ folder, path, many, inside }, depth, as) {
     <button class="folder-row" style="--depth:${depth}" data-key="folder:${path}" data-do="toggle-library-folder ${path}" data-name="${folder} folder">
       ${folderTile(40)}<span class="text"><span class="title truncated">${folder}</span><span class="subtitle">${count(many, "playlist")}</span></span>${icon(open ? "chevron-down" : "chevron-right", 15)}
     </button>
-    ${open && (as === "list" ? listOf(inside, depth + 1) : html`${inside.filter((one) => one.folder).map((one) => folderRow(one, depth + 1, as))}${grid(inside.filter((one) => one.playlist).map((one) => playlistCard(one.playlist)))}`)}`;
+    ${open && (as === "list" ? listOf(inside, depth + 1) : html`${grid(inside.filter((one) => one.playlist).map((one) => playlistCard(one.playlist)))}${inside.filter((one) => one.folder).map((one) => folderRow(one, depth + 1, as))}`)}`;
 }
 
 const listOf = (tree, depth) => tree.map((one) => (one.folder ? folderRow(one, depth, "list") : listRow(playlistCard(one.playlist), depth)));

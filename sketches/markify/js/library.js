@@ -2,6 +2,7 @@
 // What the owner changes here is gone at a reload.
 
 import { ALBUMS, ARTISTS } from "../data/music.js";
+import { appsNameOf, chance, within64 } from "./chance.js";
 import { FOLLOWED_ARTISTS, LIKED, MIXES, PLAYED_LAST, PLAYLISTS, SAVED_ALBUMS } from "../data/playlists.js";
 
 const byId = (list) => new Map(list.map((one) => [one.id, one]));
@@ -45,8 +46,9 @@ export const albumsOf = (artist) => ALBUMS.filter((album) => album.artist === ar
 
 /** An artist's songs, the "most popular" first: an order that stays the same */
 export function popularOf(artist) {
-  const weigh = (song) => [...song.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7);
-  return albumsOf(artist).flatMap((album) => album.songs).sort((a, b) => weigh(a) - weigh(b)).slice(0, 10);
+  const weigh = (song) => chance([...appsNameOf(song)].reduce((sum, letter) => within64(sum * 31n + BigInt(letter.charCodeAt(0))), 7n))();
+  const weighed = albumsOf(artist).flatMap((album) => album.songs).map((song) => ({ song, weight: weigh(song) }));
+  return weighed.sort((a, b) => (a.weight < b.weight ? -1 : 1)).slice(0, 10).map(({ song }) => song);
 }
 
 /** The next ones after this one, round and round */

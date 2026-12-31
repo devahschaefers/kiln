@@ -3,7 +3,7 @@
 
 import { alsoInHash, write, writeSoon } from "./address.js";
 import { draw } from "./draw.js";
-import { allSongs, library, placeAt, songWith } from "./library.js";
+import { allSongs, library, placeAt, playedLast, songWith } from "./library.js";
 import { DEVICES } from "../data/devices.js";
 
 export const player = {
@@ -19,13 +19,13 @@ export const player = {
   queued: [],
   shuffle: false,
   repeat: "off",          // off, all, one
-  volume: 0.8, muted: false,
+  volume: 0.7, muted: false,
   device: DEVICES[0],
   isQueueOpen: false,
 };
 
 /** What was played last, offered in the bar while nothing is loaded */
-export const toResume = () => ({ song: songWith("summer-velvet-tide/3"), context: "album/summer-velvet-tide" });
+export const toResume = () => ({ song: playedLast[0], context: `album/${playedLast[0].album.id}` });
 
 /** The rest of the context */
 export const upcoming = () => player.order.slice(player.place + 1);
@@ -43,11 +43,10 @@ export const nextSong = () => player.queued[0] ?? upcoming()[0] ?? (player.repea
 
 /** Play a page's songs from one of them on; `songs` when they aren't the page's own list */
 export function play(context, song, songs = placeAt(context)?.songs ?? [song]) {
-  const playable = songs.filter((one) => one.playable);
-  player.context = context;
-  const first = song ?? (player.shuffle ? shuffled(playable)[0] : playable[0]);
+  const first = song ?? (player.shuffle ? shuffled(songs) : songs).find((one) => one.playable);
   if (!first) return;
-  player.order = player.shuffle ? [first, ...shuffled(playable.filter((one) => one !== first))] : playable;
+  player.context = context;
+  player.order = player.shuffle ? [first, ...shuffled(songs.filter((one) => one !== first))] : [...songs];
   player.place = player.order.indexOf(first);
   start(first);
 }
@@ -75,8 +74,8 @@ export function playOrPause() {
 export function next() {
   if (!player.song) return;
   if (player.queued.length) return start(player.queued.shift());
-  if (player.place + 1 < player.order.length) return start(player.order[++player.place]);
-  if (player.repeat === "all") { player.place = 0; return start(player.order[0]); }
+  while (player.place + 1 < player.order.length) if (player.order[++player.place].playable) return start(player.order[player.place]);
+  if (player.repeat === "all") { player.place = player.order.findIndex((song) => song.playable); return start(player.order[player.place]); }
   const [song] = autoplay();
   if (song) { player.order.push(song); player.place += 1; start(song); }
 }
@@ -84,7 +83,8 @@ export function next() {
 export function previous() {
   if (!player.song) return;
   if (player.at > 3000 || player.place <= 0) return seek(0);
-  start(player.order[--player.place]);
+  while (player.place > 0) if (player.order[--player.place].playable) return start(player.order[player.place]);
+  seek(0);
 }
 
 export function seek(ms) {
@@ -107,7 +107,7 @@ export function putLast(songs) { player.queued = [...player.queued, ...songs]; }
 export function setShuffle(shuffle) {
   player.shuffle = shuffle;
   if (!player.song) return;
-  const songs = (placeAt(player.context)?.songs ?? player.order).filter((song) => song.playable);
+  const songs = [...(placeAt(player.context)?.songs ?? player.order)];
   const now = player.order[player.place] ?? player.song;
   player.order = shuffle ? [now, ...shuffled(songs.filter((song) => song !== now))] : songs;
   player.place = player.order.indexOf(now);
@@ -164,7 +164,7 @@ alsoInHash({
     queued: idsOf(player.queued) || null,
     shuffle: player.shuffle ? "on" : null,
     repeat: player.repeat === "off" ? null : player.repeat,
-    volume: player.muted ? 0 : player.volume === 0.8 ? null : Math.round(player.volume * 100),
+    volume: player.muted ? 0 : player.volume === 0.7 ? null : Math.round(player.volume * 100),
     device: player.device === DEVICES[0] ? null : player.device.id,
     queue: player.isQueueOpen ? "open" : null,
   }),
@@ -175,12 +175,12 @@ alsoInHash({
     player.context = player.song ? context ?? `album/${player.song.album.id}` : null;
     player.queued = (queued ?? "").split(",").map(songWith).filter(Boolean);
     player.shuffle = false;
-    player.order = player.song ? (placeAt(player.context)?.songs ?? [player.song]).filter((one) => one.playable) : [];
+    player.order = player.song ? [...(placeAt(player.context)?.songs ?? [player.song])] : [];
     player.place = player.order.indexOf(player.song);
     if (shuffle === "on") setShuffle(true);
     player.repeat = repeat ?? "off";
     player.muted = volume === "0";
-    player.volume = volume && volume !== "0" ? Number(volume) / 100 : 0.8;
+    player.volume = volume && volume !== "0" ? Number(volume) / 100 : 0.7;
     player.device = DEVICES.find((one) => one.id === device) ?? DEVICES[0];
     player.isQueueOpen = queue === "open";
   },

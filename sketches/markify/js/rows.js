@@ -49,11 +49,11 @@ function row(song, i, { lead, compact, by, hasAlbum, words, picked, isAt }) {
           ${compact && others.length > 0 && html`<span class="with truncated">with ${artists}</span>`}</span>
         ${!compact && html`<span class="artists truncated">${artists}</span>`}
       </span>
-      ${hasAlbum && html`<span class="album truncated"><a class="link" data-do="go album/${song.album.id}" data-name="Album link">${song.album.name}</a></span>`}
+      ${hasAlbum && html`<span class="album truncated"><a class="link" data-do="go album/${song.album.id}" data-name="Album link">${marked(song.album.name, words)}</a></span>`}
       <span class="trail">${song.playable
         ? html`<span class="verbs">${glyphButton("Play next  ⌥↩", "list-start", `play-next song:${song.id}`)}${glyphButton("Add to queue  ⇧↩", "list-end", `add-to-queue song:${song.id}`)}</span>
           <span class="time">${clock(song.ms)}</span>`
-        : html`<span class="time">Not available</span>`}</span>
+        : html`<span class="why">Not available</span><span class="time">${clock(song.ms)}</span>`}</span>
     </div>`;
 }
 

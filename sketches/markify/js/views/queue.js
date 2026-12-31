@@ -8,7 +8,7 @@ import { clock, namesOf, placeAt } from "../library.js";
 import * as playing from "../player.js";
 import { player } from "../player.js";
 import { done, justQueued } from "../song-actions.js";
-import { cover, glyphButton, sectionRow, textAction } from "../widgets.js";
+import { cover, glyphButton, sectionRow, textAction, transportButton } from "../widgets.js";
 
 /** The rows picked: "queued:0", "upcoming:3" */
 let picked = null;
@@ -23,7 +23,7 @@ export function queuePanel() {
   const after = playing.autoplay();
   return html`
     <div class="queue" data-name="Queue">
-      <div class="queue-head"><h1 class="page-title" data-name="Queue title">Queue</h1>${glyphButton("Close  Q", "x", "toggle-queue", { box: 28 })}</div>
+      <div class="queue-head"><h1 class="page-title" data-name="Queue title">Queue</h1>${transportButton("Close  Q", "x", "toggle-queue", { box: 28 })}</div>
       ${song && html`${sectionRow("Now playing")}${row(song, "now", 0, { isNow: true })}`}
       ${queued.length > 0 && html`${sectionRow("Next in queue", textAction("Clear", "clear-queue"))}${queued.map((one, i) => row(one, "queued", i))}`}
       ${rest.length > 0 && html`${sectionRow(place ? `Next from ${place.name}` : "Next up")}${rest.map((one, i) => row(one, "upcoming", i, { isCompact: isAlbum }))}`}

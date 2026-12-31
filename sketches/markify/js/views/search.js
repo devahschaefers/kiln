@@ -23,7 +23,7 @@ function page(look, { keys, placeholder, nothing, rows = 1 }) {
   return html`
     <label class="search-title ${words && "with-words"}" data-name="Search field">
       ${icon("search", 20)}<input class="search-field" value="${words}" placeholder="${placeholder}" spellcheck="false" autocomplete="off" aria-label="${placeholder}">
-      ${words && glyphButton("Clear", "x", "clear-search", { box: 26, glyph: 14 })}${keyHint(keys)}
+      ${words ? glyphButton("Clear", "x", "clear-search", { box: 26, glyph: 14 }) : keyHint(keys)}${keyHint("esc")}
     </label>
     ${words.trim() ? results(words.trim(), look(words), nothing, rows) : recent()}`;
 }
@@ -35,7 +35,7 @@ function results(words, { songs, artists, albums, playlists }, nothing, rows) {
     ${shelf("Albums", albums.map(albumCard), { rows })}
     ${shelf("Playlists", playlists.map(playlistCard), { rows })}`;
   if (![songs, artists, albums, playlists].some((list) => list.length)) return html`<p class="nothing-found" data-name="Nothing found">${nothing(words)}</p>`;
-  return html`${songs.length > 0 && html`<section data-name="Songs">${sectionRow("Songs", null, "shelf")}${songRows(songs, { from: null, hasAlbum: true, words, cursorAtFirst: true })}</section>`}${cards}`;
+  return html`${songs.length > 0 && html`<section data-name="Songs">${sectionRow("Songs", null, "shelf")}${songRows(songs.slice(0, 8), { from: null, hasAlbum: true, words, cursorAtFirst: true })}</section>`}${cards}`;
 }
 
 /** Only what is liked, saved, followed or in a playlist */

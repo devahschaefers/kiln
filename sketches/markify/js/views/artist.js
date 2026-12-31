@@ -22,11 +22,12 @@ export function artistPage() {
   const { more, fans } = address.options;
   const alike = alikeTo(artist).map((other) => ({ ...artistCard(other), subtitle: "Artist" }));
   return html`
-    ${collectionHeader({ picture: artist, round: true, kind: "Artist", name: artist.name, lead, facts: rest, hasQueueAll: false })}
+    ${collectionHeader({ picture: artist, round: true, kind: "Artist", name: artist.name, facts: [lead, ...rest], isQueueable: false })}
     ${liked.length > 0 && likedSongsCard(artist, liked)}
     <section data-name="Popular">
-      ${sectionRow("Popular", popular.length > 5 && textAction(more ? "Show less" : "Show more", "toggle-more-popular"), "shelf")}
+      ${sectionRow("Popular", null, "shelf")}
       ${songRows(more ? popular : popular.slice(0, 5), { from: address.page, compact: true, by: artist, hasAlbum: true })}
+      ${popular.length > 5 && html`<div class="show-more">${textAction(more ? "Show less" : "Show more", "toggle-more-popular")}</div>`}
     </section>
     ${shelf("Albums", albums.filter((album) => album.kind !== "Single").map(yearCard), { rows: 9 })}
     ${shelf("Singles and EPs", albums.filter((album) => album.kind === "Single").map(yearCard), { rows: 9 })}
@@ -43,7 +44,7 @@ function likedSongsCard(artist, liked) {
   const isOn = isPlayingFrom(page) && player.playing;
   return html`
     <div class="liked-songs-card" data-do="go ${page}" data-menu="card:${page}" data-name="Liked songs card">
-      <span class="picture">${cover(artist, 56, { round: true })}<span class="heart">${icon("heart-fill", 11)}</span></span>
+      <span class="picture">${cover(artist, 56, { round: true })}<span class="heart">${icon("heart-fill", 10)}</span></span>
       <span class="text"><span class="title">Liked songs</span><span class="subtitle truncated">${count(liked.length, "song")} by ${artist.name}</span></span>
       <span class="verbs">${glyphButton("Play next  ⌥↩", "list-start", `play-next ${page}`)}${glyphButton("Add to queue  ⇧↩", "list-end", `add-to-queue ${page}`)}</span>
       ${playButton(`play-or-pause ${page}`, 40, isOn)}

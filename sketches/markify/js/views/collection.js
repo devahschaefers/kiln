@@ -9,7 +9,7 @@ import { isPlayingFrom, player } from "../player.js";
 import { noSongsOnPage, songRows } from "../rows.js";
 import { cover, message, pillIcon, playButton, toggleButton } from "../widgets.js";
 
-export function collectionHeader({ picture, round, kind, name, description, lead, facts = [], hasQueueAll = true, more }) {
+export function collectionHeader({ picture, round, kind, name, description, lead, facts = [], isQueueable = true, more }) {
   const { page } = address;
   const isOn = isPlayingFrom(page) && player.playing;
   return html`
@@ -19,14 +19,14 @@ export function collectionHeader({ picture, round, kind, name, description, lead
         ${kind && html`<div class="kind" data-name="Kind">${kind}</div>`}
         <h1 class="name" data-name="Title">${name}</h1>
         ${description && html`<p class="description" data-name="Description">${description}</p>`}
-        <div class="facts" data-name="Facts"><span class="lead">${lead}</span>${facts.filter(Boolean).map((fact) => html`${lead && html`<span class="dot">·</span>`}${fact}`)}</div>
+        <div class="facts" data-name="Facts">${[lead && html`<span class="lead">${lead}</span>`, ...facts].filter(Boolean).map((fact, i) => html`${i > 0 && html`<span class="dot">·</span>`}${fact}`)}</div>
       </div>
     </header>
     <div class="collection-actions" data-name="Actions">
       ${playButton(`play-or-pause ${page}`, 48, isOn)}
       ${toggleButton("Shuffle", "shuffle", "toggle-shuffle", { box: 36, on: player.shuffle })}
-      ${toggleButton("Play all next  ⌥↩", "list-start", `play-next ${page}`, { box: 36 })}
-      ${hasQueueAll && toggleButton("Add all to queue  ⇧↩", "list-end", `add-to-queue ${page}`, { box: 36 })}
+      ${isQueueable && toggleButton("Play all next  ⌥↩", "list-start", `play-next ${page}`, { box: 36 })}
+      ${isQueueable && toggleButton("Add all to queue  ⇧↩", "list-end", `add-to-queue ${page}`, { box: 36 })}
       ${more && toggleButton("More", "ellipsis", more, { box: 36 })}
     </div>`;
 }

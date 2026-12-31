@@ -25,14 +25,14 @@
 .palette-field { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 20px; }
 .palette-field > .icon { width: 28px; -webkit-mask-size: 16px; mask-size: 16px; color: var(--quiet); }
 .palette-field input { flex: 1; font-size: 16px; color: var(--ink); }
-.palette-label { padding: 12px 20px 6px; font-size: 12.5px; line-height: 20px; color: var(--meta); }
+.palette-label { padding: 12px 20px 6px; font-size: 10.5px; font-weight: 500; text-transform: uppercase; color: var(--label); }
 .palette-field + .palette-label { padding-top: 6px; }
 .palette-row { display: flex; align-items: center; gap: 12px; width: calc(100% - 12px); height: 40px; margin: 0 6px; padding: 0 14px; border-radius: 8px; }
 .palette-row.at { background: var(--hover-strong); }
 .palette-row .lead { width: 28px; height: 28px; display: grid; place-items: center; color: var(--quiet); }
-.palette-row .title { font-size: 14px; color: var(--body); flex: 0 1 auto; }
+.palette-row .title { font-size: 14px; color: var(--body); flex: none; max-width: 70%; }
 .palette-row.at .title { color: var(--strong); }
-.palette-row .subtitle { font-size: 12.5px; color: var(--meta); flex: 1; }
+.palette-row .subtitle { margin-left: -4px; font-size: 12.5px; color: var(--meta); flex: 1; }
 .palette-row .key-hint { font-size: 12px; }
 
 /* Dialogs */

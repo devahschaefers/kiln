@@ -8,6 +8,7 @@
 //   lines   { start, end, text, words: [{ text, start, end }], isRight, isEcho, isRest }
 //           An echo is sung in the background; a rest is a long break, shown as three dots.
 
+import { appsNameOf, chance, within64 } from "./chance.js";
 import { ALLOTMENT, NIGHT_BUS, PAPER_BOATS, TWO_KITCHENS } from "../data/lyrics.js";
 
 const worked = new Map();
@@ -18,7 +19,7 @@ export function lyricsOf(song) {
 }
 
 function workOut(song) {
-  const seed = numberOf(`spotify:track:fx${String(song.album.fixture).padStart(4, "0")}${String(song.number - 1).padStart(2, "0")}`);
+  const seed = numberOf(appsNameOf(song));
   const which = Number(seed % 10n);
   if (which === 9) return { kind: "none", lines: [] };
   if (which === 8) return { kind: "plain", lines: ALLOTMENT.trim().split("\n").map((text) => ({ text: typeset(text), words: [], isRest: !text })) };
@@ -27,26 +28,11 @@ function workOut(song) {
   return { kind: isByWord ? "words" : "lines", isDuet: words === TWO_KITCHENS, lines: withRests(timed(words, seed, song.ms, isByWord)) };
 }
 
-// Numbers that look like chance but are the same each time (FNV-1a and splitmix64, as in the app)
-
-const WHOLE = (1n << 64n) - 1n;
-
+/** FNV-1a, as in the app */
 function numberOf(text) {
   let number = 0xcbf29ce484222325n;
-  for (const letter of text) number = ((number ^ BigInt(letter.charCodeAt(0))) * 0x100000001b3n) & WHOLE;
+  for (const letter of text) number = within64((number ^ BigInt(letter.charCodeAt(0))) * 0x100000001b3n);
   return number;
-}
-
-function chance(seed) {
-  let state = seed;
-  return (low, high) => {
-    state = (state + 0x9e3779b97f4a7c15n) & WHOLE;
-    let z = state;
-    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & WHOLE;
-    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & WHOLE;
-    z ^= z >> 31n;
-    return low + (Number(z >> 11n) / 2 ** 53) * (high - low);
-  };
 }
 
 // Singing
@@ -75,7 +61,8 @@ function sing(text, start, unit, hold, between) {
 }
 
 function timed(song, seed, length, isByWord) {
-  const between = chance(seed ^ 0x6c7972696373n);
+  const nextNumber = chance(seed ^ 0x6c7972696373n);
+  const between = (low, high) => low + (Number(nextNumber() >> 11n) / 2 ** 53) * (high - low);
   const pace = between(215, 265);
   const lines = [];
   let at = between(6500, 9500);
