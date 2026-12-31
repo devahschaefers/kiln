@@ -68,14 +68,17 @@ class Visitor:
 
     def draw(self, *points):
         if self.touch:
-            at = lambda x, y: [{"x": x, "y": y}]  # noqa: E731
+            def at(x, y):
+                return [{"x": x, "y": y}]
+
             self.tab.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=at(*points[0]))
             for point in points[1:]:
                 self.tab.call("Input.dispatchTouchEvent", type="touchMove", touchPoints=at(*point))
             self.tab.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         else:
-            mouse = lambda what, x, y, **more: self.tab.call(  # noqa: E731
-                "Input.dispatchMouseEvent", type=what, x=x, y=y, clickCount=1, **more)
+            def mouse(what, x, y, **more):
+                self.tab.call("Input.dispatchMouseEvent", type=what, x=x, y=y, clickCount=1, **more)
+
             mouse("mouseMoved", *points[0])
             mouse("mousePressed", *points[0], button="left", buttons=1)
             for point in points[1:]:

@@ -227,11 +227,18 @@ class PageServer:
             idea = Idea(app, query["idea"])
             if not idea.exists():
                 raise Problem("There is no idea %s." % idea)
-            name, make = (app, idea.name), lambda: ShownIdea(idea, self.editions)
+            name = (app, idea.name)
+
+            def make():
+                return ShownIdea(idea, self.editions)
+
         else:
             checkout = self.checkout(app, query.get("checkout"))
             name = (app, None, checkout)
-            make = lambda: ShownCurrentSketch(app, checkout, self.editions)  # noqa: E731
+
+            def make():
+                return ShownCurrentSketch(app, checkout, self.editions)
+
         with self.changed:
             if name not in self._shown:
                 self._shown[name] = make()
