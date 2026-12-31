@@ -150,4 +150,12 @@ Defects found while building Markify. Strike an item through (with the fixing co
 - The bar's heart looks up the playing song's own URI. A song Spotify relinked (played as another URI than the one saved) shows as not liked (library-writes).
 - "Add to playlist" opens in place of the menu (a Back row returns), not as a menu beside it (library-writes). Cascading menus need kiln-ui's ContextMenu to place a second panel.
 - **Unverified against a real Soloist: the speaker's name** (2026-12-31). Each Mac's Markify is now called after its computer (`soloist/speaker_name.rs`), so Macs paired as "Markify" get another name on their next start. Soloist's docs say the device's identity and its Spotify session are both in the data folder, which doesn't change, so the pairing and the device id should stay. Not yet seen: that they do; how Soloist writes a name with a `’` or an emoji in its ready line (written another way it is still read, unless the name has a `=`); and whether it takes any name of up to 63 bytes, the limit Markify keeps to.
+- **Before renaming gets a screen: a press during a rename's restart is lost** (2026-12-31). `Command::RenameSpeaker` starts Soloist again, and a play, a clicked song, a queue row or a transfer to this Mac pressed meanwhile goes to a Soloist that isn't there. Nothing sends that command yet. cdfd5e8 was a first attempt (reverted): it held presses through every restart and the app's start, and could then replace what had started on the phone. A new one must:
+  - hold presses only for a rename's restart;
+  - drop a held press if the active device or its playback changed since;
+  - let the latest press win, over one waiting elsewhere (`pending`) too;
+  - let space cancel it, not start the old song;
+  - show the held song in the bar;
+  - have one time limit for the whole wait;
+  - be tested, also with a restart that keeps Soloist's id.
 - **"Ready" without Soloist's key** (2026-12-29). When macOS's question about the Keychain is refused, Markify shows playback as ready while Soloist reports that it needs its key (`Health::NeedsKey`).

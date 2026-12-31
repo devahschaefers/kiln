@@ -258,7 +258,8 @@ pub enum Command {
     /// Call this Mac's speaker `name` in Spotify's device list. That starts
     /// the speaker again, so while a song may be playing on it, or on its way
     /// there, the name waits for its next start (at the latest when Markify
-    /// next opens), unless `even_if_playing`. Only tells the speaker: keep the name with
+    /// next opens), unless `even_if_playing`. What's pressed while it starts
+    /// again is lost (ISSUES.md). Only tells the speaker: keep the name with
     /// [`crate::soloist::choose_speaker_name`]. The local player: nothing.
     RenameSpeaker { name: SpeakerName, even_if_playing: bool },
     Shutdown,
