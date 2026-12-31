@@ -323,6 +323,8 @@ struct State {
     next_speaker_name: SpeakerName,
     /// Start Soloist again for `next_speaker_name`, if it's another one
     restart_for_name: bool,
+    /// Stopped to be started again, and not running yet
+    restarting: bool,
 }
 
 impl State {
@@ -375,6 +377,7 @@ impl Supervisor {
                 speaker_name: speaker_name.clone(),
                 next_speaker_name: speaker_name,
                 restart_for_name: false,
+                restarting: false,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -461,6 +464,13 @@ impl Supervisor {
         drop(s);
         self.inner().changed.notify_all();
         true
+    }
+
+    /// Soloist is about to be stopped to start again, or has been and isn't
+    /// running yet: what's sent to it now is lost
+    pub fn restarting(&self) -> bool {
+        let s = self.inner().lock();
+        s.restart_due() || s.restarting
     }
 
     /// The name Spotify's device list has for the running Soloist
@@ -962,7 +972,12 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
             terminate(child);
             return Ended::Stopping;
         }
-        if inner.lock().restart_due() {
+        let restart = {
+            let mut s = inner.lock();
+            s.restarting |= s.restart_due();
+            s.restart_due()
+        };
+        if restart {
             log::warn!("[soloist] restarting it (asked to)");
             terminate(child);
             inner.lock().pid = None;
@@ -983,6 +998,7 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
             if let Some(port) = std::fs::read_to_string(port_file).ok().and_then(|p| p.trim().parse::<u16>().ok()) {
                 running = true;
                 inner.set(Health::Running { port, pid });
+                inner.lock().restarting = false;
             } else if started.elapsed() > PORT_WAIT {
                 log::warn!("[soloist] no ws.port after {PORT_WAIT:?}; restarting it");
                 terminate(child);
@@ -1470,7 +1486,11 @@ while true; do sleep 0.1; done"#;
         let (second, second_id) = running_as(&sup, "Sam’s den = 2");
         assert!(second != first && second_id != first_id, "the id is read afresh");
         sup.rename(name("Den"), true);
+        assert!(sup.restarting(), "from the moment it's asked for");
         let (third, _) = running_as(&sup, "Den");
+        while sup.restarting() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(third != second && !alive(second));
         assert_eq!(starts(), 3);
         sup.shutdown();
@@ -1488,6 +1508,7 @@ while true; do sleep 0.1; done"#;
         let (first, _) = running_as(&sup, "Markify Test");
         sup.rename(name("Den"), true);
         sup.rename(name("Markify Test"), true);
+        assert!(!sup.restarting());
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!((running_as(&sup, "Markify Test").0, starts()), (first, 1));
 
