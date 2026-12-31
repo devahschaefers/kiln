@@ -5,9 +5,9 @@
 use crate::announcement::Variant;
 use crate::findings::{conclusions, report, Ended, Findings, RowSeen};
 use crate::live::{self, ListenOptions, DIRS};
-use crate::music_folder::MusicFolder;
 use crate::person::{say, Person};
 use anyhow::{Context, Result};
+use markify_local_files::music_folder::MusicFolder;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -197,15 +197,17 @@ fn choose_music(person: &mut Person) -> Result<Option<MusicFolder>> {
         };
         match MusicFolder::read(&folder) {
             Ok(music) => {
-                let playable = music.files.iter().filter(|f| f.unplayable.is_none()).count();
-                say(&format!("{playable} songs here can be played by the probe; {} can't.", music.files.len() - playable + music.left_out.len()));
-                for file in music.files.iter().filter(|f| f.unplayable.is_some()).take(5) {
-                    say(&format!("  {}: {}", file.path.display(), file.unplayable.as_deref().unwrap_or_default()));
+                say(&format!("{} songs here can be played by the probe; {} can't.", music.files.len(), music.left_out.len()));
+                for file in music.files.iter().take(3) {
+                    say(&format!("  {} – {}", file.title, if file.artist.is_empty() { "no artist" } else { &file.artist }));
+                }
+                if music.files.len() > 3 {
+                    say(&format!("  … and {} more", music.files.len() - 3));
                 }
                 for (path, why) in music.left_out.iter().take(5) {
                     say(&format!("  {}: {why}", path.display()));
                 }
-                if playable > 0 || person.choose("Go on anyway? What Spotify sends will show, but no file can be decoded. (y/n)", &["y", "n"])? == "y" {
+                if !music.files.is_empty() || person.choose("Go on anyway? What Spotify sends will show, but no file can be decoded. (y/n)", &["y", "n"])? == "y" {
                     return Ok(Some(music));
                 }
             }

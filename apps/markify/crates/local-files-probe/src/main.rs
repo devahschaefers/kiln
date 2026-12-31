@@ -3,8 +3,9 @@ use local_files_probe::announcement::Variant;
 use local_files_probe::findings::{conclusions, Ended};
 use local_files_probe::guide;
 use local_files_probe::live::{self, ListenOptions};
-use local_files_probe::music_folder::{FileMatch, MusicFolder};
 use local_files_probe::person::Person;
+use local_files_probe::{simulation, verification};
+use markify_local_files::music_folder::{FileMatch, MusicFolder};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,8 +13,10 @@ use std::time::Duration;
 const USAGE: &str = "\
 local-files-probe: can Spotify hand a local file to a Connect device? (README.md)
 
-Offline:
-  files <folder>                   the URI each file would have, and what's left out
+Offline, with nobody at the keyboard:
+  simulate                         the whole handoff against a pretend Spotify, on made-up music (10 s)
+  verify <folder>                  decode every song in a folder, silently; prints counts, no names
+  files <folder>                   each song's name and URI, and what's left out
   find <folder> <spotify:local:…>  the file a URI means
 
 On your Spotify account (asks first):
@@ -35,6 +38,13 @@ fn main() {
 fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["simulate"] => simulate(),
+        ["verify", folder] => {
+            if !verification::verify_folder(Path::new(folder))? {
+                bail!("not every song works");
+            }
+            Ok(())
+        }
         ["files", folder] => files(Path::new(folder)),
         ["find", folder, uri] => find(Path::new(folder), uri),
         ["guide"] => guide::guide(&mut Person::at_terminal()?),
@@ -95,13 +105,29 @@ fn listen_options(args: &[&str]) -> Result<(ListenOptions, Option<PathBuf>)> {
     Ok((options, music_root))
 }
 
+fn simulate() -> Result<()> {
+    println!("SIMULATED: a pretend Spotify, made-up music. No account, network or sound.\n");
+    let checks = simulation::simulate()?;
+    for check in &checks {
+        println!("{}  {}", if check.passed { "ok    " } else { "FAILED" }, check.what);
+    }
+    let failed = checks.iter().filter(|c| !c.passed).count();
+    println!("\n{} of {} checks passed.", checks.len() - failed, checks.len());
+    println!("This shows that the probe's half works. Whether the real Spotify app offers the row and sends the song");
+    println!("is still open: here, the row's rule and the commands are guesses. Only the live run settles that.");
+    if failed > 0 {
+        bail!("{failed} checks failed");
+    }
+    Ok(())
+}
+
 fn files(folder: &Path) -> Result<()> {
     let music = MusicFolder::read(folder)?;
-    for file in &music.files {
-        println!("{}\n    {}", file.path.display(), file.librespot_uri);
-        if let Some(why) = &file.unplayable {
-            println!("    can't be played: {why}");
-        }
+    for (i, file) in music.files.iter().enumerate() {
+        let of = |text: &str, none: &str| if text.is_empty() { none.to_string() } else { text.to_string() };
+        let seconds = file.length.as_secs();
+        println!("{}. {} – {} – {} ({}:{:02})", i + 1, file.title, of(&file.artist, "no artist"), of(&file.album, "no album"), seconds / 60, seconds % 60);
+        println!("    {}\n    {}", file.path.display(), file.uri);
     }
     for (path, why) in &music.left_out {
         println!("{}\n    left out: {why}", path.display());

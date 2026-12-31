@@ -1,7 +1,8 @@
 #!/bin/bash
 # The owner's test of handing a local file from Spotify to another device
 # (crates/local-files-probe/README.md). Touches the owner's Spotify account,
-# after asking, so only a person at a terminal can run it. Silent.
+# after asking, so only a person at a terminal can run it. Silent. For what
+# needs neither, run the binary's `simulate` and `verify`.
 #
 #   script/test-local-files            the guided test
 #   script/test-local-files --build    build the probe again first

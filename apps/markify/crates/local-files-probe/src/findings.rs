@@ -39,7 +39,6 @@ pub enum FileStatus {
     NotLookedFor,
     Missing,
     Ambiguous,
-    Unplayable,
     Exact,
     /// Which parts of the URI differ
     ByTags(Vec<&'static str>),
@@ -51,14 +50,13 @@ impl FileStatus {
             FileStatus::NotLookedFor => "not_looked_for",
             FileStatus::Missing => "missing",
             FileStatus::Ambiguous => "ambiguous",
-            FileStatus::Unplayable => "found_but_unplayable",
             FileStatus::Exact => "found_exact",
             FileStatus::ByTags(_) => "found_by_tags",
         }
     }
 
     pub fn is_found(&self) -> bool {
-        matches!(self, FileStatus::Exact | FileStatus::ByTags(_) | FileStatus::Unplayable)
+        matches!(self, FileStatus::Exact | FileStatus::ByTags(_))
     }
 }
 

@@ -8,9 +8,9 @@ license.workspace = true
 [dependencies]
 kiln-core = { path = "../../../../crates/kiln-core" }
 markify-core = { path = "../markify-core" }
+markify-local-files = { path = "../markify-local-files", features = ["synthetic"] }
 librespot-core = { version = "0.8.0", default-features = false, features = ["native-tls"] }
 librespot-oauth = { version = "0.8.0", default-features = false, features = ["native-tls"] }
-librespot-playback = { version = "0.8.0", default-features = false, features = ["native-tls"] }
 librespot-protocol = "0.8.0"
 protobuf = "3.7"
 anyhow.workspace = true
@@ -20,12 +20,6 @@ env_logger = "0.11"
 futures-util = "0.3"
 sha1 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
-# Tags and lengths, read as librespot reads them for its own index
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
-form_urlencoded = "1.2"
-unicode-normalization = "0.1"
-
-[dev-dependencies]
-librespot-metadata = { version = "0.8.0", default-features = false, features = ["native-tls"] }
 base64 = "0.22"
+# The simulation's made-up music goes into a folder that's deleted after it
 tempfile = "3"

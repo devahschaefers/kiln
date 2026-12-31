@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hearth", "crates/markify-core", "crates/markify-lyrics", "crates/markify", "crates/markify-cli", "crates/markify-library", "crates/markify-macos", "crates/local-files-probe"]
+members = ["crates/hearth", "crates/markify-core", "crates/markify-lyrics", "crates/markify", "crates/markify-cli", "crates/markify-library", "crates/markify-macos", "crates/markify-local-files", "crates/local-files-probe"]
 default-members = ["crates/hearth", "crates/markify-core", "crates/markify-lyrics", "crates/markify", "crates/markify-cli", "crates/markify-library", "crates/markify-macos"]
 
 [workspace.package]
@@ -38,4 +38,8 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.hearth]
+opt-level = 2
+
+# Decodes music
+[profile.dev.package.markify-local-files]
 opt-level = 2

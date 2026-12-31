@@ -1,17 +1,17 @@
 //! The receiving end of Spotify Connect, without the network: a command
 //! comes in, and out come the answer, what the player should do, and the
-//! player state to publish. [`crate::live`] carries these to and from
-//! Spotify; the offline tests feed it commands of their own.
+//! player state to publish. [`crate::silent_device`] joins it to
+//! a player.
 //!
 //! It plays one local file at a time. Everything else (catalogue songs,
 //! skipping, queues, shuffle) is refused, and said so.
 
 use crate::findings::FileStatus;
 use crate::handoff::{Handoff, NamedBy};
-use crate::music_folder::{FileMatch, MusicFile, MusicFolder};
 use librespot_core::dealer::protocol::{Command, Request};
 use librespot_protocol::connect::{Device, DeviceInfo, MemberType, PutStateReason, PutStateRequest};
 use librespot_protocol::player::{ContextPlayerOptions, PlayOrigin, PlayerState, ProvidedTrack, Suppressions};
+use markify_local_files::music_folder::{FileMatch, MusicFile, MusicFolder};
 use protobuf::{EnumOrUnknown, MessageField};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,11 +106,8 @@ impl Receiver {
             }
             FileMatch::NotALocalUri => return refused_with(FileStatus::Missing, "a local file whose URI can't be read".into()),
         };
-        if let Some(why) = &file.unplayable {
-            return refused_with(FileStatus::Unplayable, format!("the file is here ({how}), but {why}"));
-        }
         // A song that ran out on the way starts at its last moment
-        let position_ms = handoff.position_ms.min((file.seconds * 1000).saturating_sub(1) as u32);
+        let position_ms = handoff.position_ms.min(length_ms(&file).saturating_sub(1) as u32);
         self.playing = Some(self.state_for(&handoff, &file, position_ms, now_ms));
         self.started_playing_at = now_ms;
         let account = format!("a {command} came: {} is here; {how}", file.path.display());
@@ -136,7 +133,7 @@ impl Receiver {
             session_id: self.session_id.clone(),
             position_as_of_timestamp: i64::from(position_ms),
             timestamp: now_ms,
-            duration: (file.seconds * 1000) as i64,
+            duration: length_ms(file) as i64,
             is_system_initiated: true,
             play_origin: MessageField::some(PlayOrigin::new()),
             suppressions: MessageField::some(Suppressions::new()),
@@ -192,6 +189,10 @@ impl Receiver {
             ..Default::default()
         }
     }
+}
+
+fn length_ms(file: &MusicFile) -> u64 {
+    file.length.as_millis() as u64
 }
 
 /// The flags librespot-connect sends (`set_status`): Spotify's apps want

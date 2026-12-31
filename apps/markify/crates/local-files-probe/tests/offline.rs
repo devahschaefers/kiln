@@ -1,28 +1,29 @@
 //! What can be settled without Spotify: given a handoff in the form
 //! librespot documents, the probe reads the song out of it, finds the file,
 //! decodes it silently and publishes a state Markify itself can read.
+//! `markify-local-files` has the tests of finding and decoding files.
 //!
 //! None of this shows that Spotify *sends* such a handoff. That's the live run.
 
 mod common;
 
 use common::*;
-use librespot_metadata::audio::UniqueFields;
-use librespot_core::{config::SessionConfig, Session};
-use librespot_playback::player::PlayerEvent;
 use librespot_protocol::connect as pb;
 use librespot_protocol::playlist4_external::{Item, SelectedListContent};
 use local_files_probe::announcement::{device_id, device_info, Variant, LOCAL_FILES};
 use local_files_probe::cluster_facts;
 use local_files_probe::findings::{conclusions, report, FileStatus, Findings, ReceivedSong, RowSeen};
 use local_files_probe::handoff::{NamedBy, PlayedFrom};
-use local_files_probe::music_folder::{FileMatch, MusicFile, MusicFolder};
 use local_files_probe::receiver::{PlayerAction, Receiver};
-use local_files_probe::silent_player::SilentPlayer;
+use local_files_probe::simulated_spotify::seek_command;
+use local_files_probe::simulation::simulate;
 use markify_core::connect::cluster::Cluster;
+use markify_local_files::music_folder::{FileMatch, MusicFile, MusicFolder};
+use markify_local_files::player::{LocalPlayer, PlayerEvent};
+use markify_local_files::silence::Unpaced;
+use markify_local_files::song_uri::LocalSongUri;
 use protobuf::{Message, MessageField};
 use serde_json::json;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const TAPE: &str = "spotify:local:The+Fixtures:Home+Tape:Caf%C3%A9+Song:8";
@@ -36,9 +37,18 @@ fn home_tape(dir: &std::path::Path) -> std::path::PathBuf {
     write_mp3(&dir.join("tapes/01.mp3"), Some(Tags { artist: "The Fixtures", album: "Home Tape", title: "Café Song" }), 8.2)
 }
 
-/// The whole road, with librespot's own command types, index and decoder
-#[tokio::test(flavor = "multi_thread")]
-async fn a_playlists_local_song_is_handed_over_found_and_decoded() {
+/// `local-files-probe simulate`: the whole handoff, there and back, in time
+#[test]
+fn the_simulated_handoff_works() {
+    let checks = simulate().unwrap();
+    let failed: Vec<&str> = checks.iter().filter(|c| !c.passed).map(|c| c.what.as_str()).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(checks.len() > 20);
+}
+
+/// The whole road, with librespot's own command types
+#[test]
+fn a_playlists_local_song_is_handed_over_found_and_decoded() {
     let dir = tempfile::tempdir().unwrap();
     let path = home_tape(dir.path());
     write_mp3(&dir.path().join("other.mp3"), Some(Tags { artist: "The Fixtures", album: "Home Tape", title: "Another" }), 8.2);
@@ -52,42 +62,23 @@ async fn a_playlists_local_song_is_handed_over_found_and_decoded() {
     let Some(PlayerAction::Load { file, position_ms, paused }) = outcome.action else { panic!("no file to load") };
     assert_eq!((file.path.as_path(), position_ms, paused), (path.as_path(), 2_500, false), "half a second passed on the way");
 
-    let (played, decoded) = decode_to_the_end(&file, position_ms).await;
-    assert_eq!(played, path.canonicalize().unwrap(), "librespot opened the file the match chose");
+    let decoded = decode_to_the_end(&file, position_ms);
     assert!((5.0..6.5).contains(&decoded), "8.2 s less the first 2.5, not {decoded}");
 }
 
-/// The file librespot opened, and how many seconds came out of it
-async fn decode_to_the_end(file: &MusicFile, position_ms: u32) -> (PathBuf, f64) {
-    // An unconnected session: nothing is signed in and nothing is sent
-    let player = SilentPlayer::start(Session::new(SessionConfig::default(), None), file, position_ms, false).unwrap();
-    let mut events = player.events();
-    let mut played = None;
-    let ended = tokio::time::timeout(Duration::from_secs(20), async {
-        while let Some(event) = events.recv().await {
-            match event {
-                PlayerEvent::TrackChanged { audio_item } => {
-                    if let UniqueFields::Local { path, .. } = audio_item.unique_fields {
-                        played = Some(path.canonicalize().unwrap());
-                    }
-                }
-                PlayerEvent::EndOfTrack { .. } => return true,
-                PlayerEvent::Unavailable { .. } => return false,
-                _ => {}
-            }
-        }
-        false
-    })
-    .await
-    .expect("it never ended");
-    assert!(ended, "librespot couldn't open the file");
-    (played.expect("no track"), player.decoded_seconds())
+/// How many seconds came out of it
+fn decode_to_the_end(file: &MusicFile, position_ms: u32) -> f64 {
+    let (told, events) = std::sync::mpsc::channel();
+    let player = LocalPlayer::start(&file.path, Duration::from_millis(position_ms.into()), false, Unpaced, move |event| drop(told.send(event))).unwrap();
+    assert!(matches!(events.recv().unwrap(), PlayerEvent::Playing { .. }));
+    assert_eq!(events.recv().unwrap(), PlayerEvent::Ended);
+    player.decoded().as_secs_f64()
 }
 
-/// librespot's own index follows links to folders: out of the chosen folder,
-/// round in circles, and to other files with the same tags
-#[tokio::test(flavor = "multi_thread")]
-async fn links_in_the_folder_are_never_followed() {
+/// They could lead out of the chosen folder, round in circles, and to other
+/// files with the same tags
+#[test]
+fn links_in_the_folder_are_never_followed() {
     use std::os::unix::fs::symlink;
     let chosen = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -105,10 +96,7 @@ async fn links_in_the_folder_are_never_followed() {
     assert_eq!(music.left_out.len(), 3);
     assert!(music.left_out.iter().all(|(_, why)| why.contains("choose the folder it leads to")));
     let found = music.find("spotify:local:The+Fixtures:Home+Tape:Short:2");
-    let (played, decoded) = decode_to_the_end(found.file().unwrap(), 0).await;
-    assert_eq!(played, inside.canonicalize().unwrap());
-    assert!(decoded > 1.);
-    assert!(inside.is_file() && twin.is_file(), "only the player's link to it is gone");
+    assert_eq!(found.file().unwrap().path, inside);
 }
 
 /// The published state, read back by Markify's own cluster parser
@@ -154,7 +142,7 @@ fn the_published_state_keeps_spotifys_uri_and_playlist() {
 }
 
 fn request_seek(to: u32) -> librespot_core::dealer::protocol::Request {
-    request(json!({ "endpoint": "seek_to", "value": to, "position": to, "logging_params": {} }))
+    request(seek_command(to))
 }
 
 #[test]
@@ -225,7 +213,7 @@ fn a_file_is_found_when_spotify_spells_its_uri_differently() {
     let dir = tempfile::tempdir().unwrap();
     let path = home_tape(dir.path());
     let music = MusicFolder::read(dir.path()).unwrap();
-    assert_eq!(music.find(TAPE), FileMatch::Exact(&music.files[0]), "librespot's own spelling");
+    assert_eq!(music.find(TAPE), FileMatch::Exact(&music.files[0]), "the file's own spelling");
     for spelling in [
         "spotify:local:The%20Fixtures:Home%20Tape:Caf%c3%a9%20Song:8",
         "spotify:local:The+Fixtures:Home+Tape:Cafe%CC%81+Song:8", // the accent on its own
@@ -255,19 +243,14 @@ fn two_files_that_fit_are_never_guessed_between() {
     assert!(matches!(music.find(TAPE), FileMatch::Ambiguous(files) if files.len() == 2));
 }
 
+/// The files' crate knows nothing of Markify, so it reads URIs by itself
 #[test]
-fn files_librespot_cant_play_say_why() {
-    let dir = tempfile::tempdir().unwrap();
-    write_mp3_at(&dir.path().join("48k.mp3"), Some(Tags { artist: "The Fixtures", album: "Home Tape", title: "Café Song" }), 8.2, 48_000);
-    write_mp3(&dir.path().join("untagged.mp3"), None, 3.);
-    std::fs::write(dir.path().join("lossless.m4a"), b"").unwrap();
-    std::fs::write(dir.path().join("cover.jpg"), b"").unwrap();
-    let music = MusicFolder::read(dir.path()).unwrap();
-    assert!(music.files[0].unplayable.as_deref().unwrap().contains("48000 Hz"));
-    let left_out: Vec<_> = music.left_out.iter().map(|(p, _)| p.file_name().unwrap().to_str().unwrap()).collect();
-    assert_eq!(left_out, ["lossless.m4a", "untagged.mp3"]);
-    let outcome = receiver(dir.path()).receive(transfer_request(&transfer_state(PLAYLIST, song(TAPE, "u"), 0, false)), NOW_MS);
-    assert!(!outcome.accepted && outcome.account.contains("the file is here"), "{}", outcome.account);
+fn markify_reads_local_uris_the_same_way() {
+    for uri in [TAPE, "spotify:local::::0", "spotify:local:A%26B%3A%20C::1%2B1%3D2+%C3%A9:61", "spotify:local:a&b:c=d:%E4%B8%80:5"] {
+        let (here, markify) = (LocalSongUri::parse(uri).unwrap(), markify_core::api::metadata::local_track(uri).unwrap());
+        assert_eq!((here.title, here.artist, here.album), (markify.name.clone(), markify.artist_names(), markify.album.name.clone()), "{uri}");
+        assert_eq!(here.seconds * 1000, markify.duration_ms);
+    }
 }
 
 /// A playlist as Spotify stores it, through Markify's own parser: local
@@ -391,7 +374,7 @@ fn received(uri: &str, file: FileStatus, decoded_seconds: f64) -> ReceivedSong {
 #[test]
 fn receiving_a_song_isnt_decoding_it() {
     let told = |song| conclusions(&[Findings { songs: vec![song], ..Findings::new(Variant::TakesLocalFiles) }]).join("\n");
-    for (file, words) in [(FileStatus::Missing, "no file was matched"), (FileStatus::Exact, "its file is here"), (FileStatus::Unplayable, "its file is here")] {
+    for (file, words) in [(FileStatus::Missing, "no file was matched"), (FileStatus::Exact, "its file is here")] {
         let text = told(received(TAPE, file, 0.2));
         assert!(text.contains("RECEIVED, NOT DECODED: a local song from an ordinary playlist") && text.contains(words), "{text}");
         assert!(!text.contains("RECEIVED AND DECODED"));

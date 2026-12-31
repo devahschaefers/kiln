@@ -1,0 +1,24 @@
+[package]
+name = "markify-local-files"
+description = "Music files on this Mac: their tags, the spotify:local: URIs that mean them, and playing them. No Spotify, no audio device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+form_urlencoded = "1.2"
+unicode-normalization = "0.1"
+# Not librespot's 0.5: that one drops MP3 frames whose last channel is empty,
+# and guesses at some lengths. What's missing is Opus, HE-AAC and protected
+# files.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "alac", "flac", "ogg", "vorbis", "wav", "aiff", "pcm", "id3v1", "id3v2"] }
+
+[features]
+# Writes made-up music files (`markify_local_files::synthetic`), for tests
+# and simulations
+synthetic = []
+
+[dev-dependencies]
+tempfile = "3"
+markify-local-files = { path = ".", features = ["synthetic"] }

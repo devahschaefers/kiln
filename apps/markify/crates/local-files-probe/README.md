@@ -8,6 +8,34 @@ The probe is a silent Spotify Connect device that says it takes local files (`au
 librespot-connect does. It logs what Spotify sends it, finds the file on this Mac by its tags, and
 decodes it without sound. Nothing in Markify uses this crate, and the default build skips it.
 
+Finding and decoding files is a crate of its own, [`markify-local-files`](../markify-local-files),
+with nothing of Spotify's or the probe's in it, so Markify can use it as it is.
+
+## Without anybody, and without Spotify
+
+Two commands need no account, network, audio device or person, and end with an error if anything is
+wrong. Both run from the built binary; neither builds anything.
+
+```bash
+~/Dev/.kiln-target/markify/debug/local-files-probe simulate          # about 6 seconds
+~/Dev/.kiln-target/markify/debug/local-files-probe verify <folder>   # 2 seconds for 75 songs
+```
+
+- **`simulate`** plays a whole handoff against a pretend Spotify, in real time, on made-up music. The
+  playlist mixes catalogue songs, an MP3, a 48 kHz M4A, a song with no file here, one that fits two
+  files, and the same song twice. The probe's real device gets real Connect messages (librespot's
+  types, as JSON and protobuf bytes): transfer, play, pause, resume, seek, skip, and taking it back.
+  After each, the check is what the pretend Spotify then shows: which device, song, playlist entry
+  and position, and whether the player is there too. `cargo test` runs it as well.
+- **`verify`** takes a folder of real music and only reads it. Every song has to have a name that can
+  be read, be found by its URI and by another spelling of it, decode to its last frame, sound the same
+  after a seek as when played straight through, play to its end, and survive a simulated transfer. It
+  prints counts and no names. `files <folder>` lists the names.
+
+**What `simulate` can't show:** its Spotify is our guess. That Spotify greys out a device without
+`audio/local`, and that it sends these commands for a local song, is written into the simulation, not
+found out by it. That takes the live run.
+
 ## What is settled, and what only a live run can settle
 
 Settled offline (`cargo test -p local-files-probe`), with made-up files and commands:
@@ -15,8 +43,8 @@ Settled offline (`cargo test -p local-files-probe`), with made-up files and comm
 - A `transfer` or `play` command naming a `spotify:local:` song is read correctly: from a playlist,
   from the Local Files collection, or hand-queued.
 - The file is found from the URI, also when Spotify's escapes, accents, rounding, missing album or
-  choice of artist differ from librespot's. Two files that fit are refused, not guessed between.
-- librespot's own player opens that file and decodes it.
+  choice of artist differ from the file's. Two files that fit are refused, not guessed between.
+- That file is decoded at its own sample rate, mono or stereo, and pauses, seeks and ends on time.
 - The state sent back keeps Spotify's URI, uid and playlist, and Markify's cluster parser reads it.
 - Matching a playlist's songs to files changes nothing in the playlist.
 
@@ -44,9 +72,9 @@ sign-in comes back to this Mac's browser.
 
 - Spotify's desktop app, signed in to your Premium account. It's the controller; the probe runs
   beside it.
-- One MP3 with title, artist and album tags, 44.1 kHz stereo. librespot's player takes nothing
-  else, and it doesn't index `.m4a`. (With another file, the runs still show what Spotify sends.)
-- That file's folder turned on in Spotify (Settings, Show Local Files), and the song in an
+- A song on this Mac: MP3, M4A (AAC or Apple Lossless), FLAC, Ogg Vorbis, WAV or AIFF, at any sample
+  rate, mono or stereo. `verify` says whether yours work. Opus, HE-AAC and protected files don't.
+- That song's folder turned on in Spotify (Settings, Show Local Files), and the song in an
   **ordinary playlist** of yours.
 - Markify open, if you want its own row compared. The guide asks which device it is, so its name
   doesn't matter. The probe doesn't use Markify's sign-in or Soloist.
@@ -85,8 +113,7 @@ Keep both out of this public repo.
   the window closes, or after 15 minutes. After a crash, Spotify drops the device by itself.
 - Choosing it moves playback to it, as with any device. It never moves or starts playback itself.
 - It writes nothing to playlists or the library, and never touches Markify's sign-in.
-- It reads the tags of the files in the folder you choose, and follows no links. librespot's player
-  gets the one matched file, never the folder.
+- It reads the files in the folder you choose, changes nothing in them, and follows no links.
 - `local-files-probe forget` deletes its sign-in from the Mac. To cancel it at Spotify too, use
   "Sign out everywhere" on Spotify's account page, which signs out your other devices as well.
 
@@ -95,7 +122,7 @@ Keep both out of this public repo.
 The guide's parts, for a second look. The binary is `~/Dev/.kiln-target/markify/debug/local-files-probe`.
 
 ```bash
-local-files-probe files <folder>             # what each file is called, and what can't be played
+local-files-probe files <folder>             # each song's name and URI, and what can't be played
 local-files-probe find <folder> <uri>        # the file a spotify:local: URI means
 local-files-probe sign-in
 local-files-probe listen --control           # run 1
@@ -110,5 +137,7 @@ This isn't yet a feature. Still to solve:
   would need a second Connect device, or Markify taking over the whole receiver.
 - A playlist that mixes both kinds would have to move between the two at each song. The probe plays
   one song and refuses skip, shuffle and queue commands.
-- librespot's player would need 48 kHz, mono and `.m4a` support for many people's files.
+- `markify-local-files` needs an output that makes sound: a `StereoOutput` over Markify's audio
+  device, which resamples when the file's rate isn't the device's.
+- HE-AAC files, which the decoder can't play in full and so refuses. macOS's own decoder could.
 - Every Mac that plays a file needs its own copy: Spotify sends a name, not the audio.

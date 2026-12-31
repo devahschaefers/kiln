@@ -8,13 +8,11 @@
 //! on another device, or makes a sound.
 
 use crate::announcement::{self, Variant};
-use crate::cluster_facts;
 use crate::evidence::{now_ms, EvidenceLog};
-use crate::findings::{Ended, Findings, ReceivedSong};
-use crate::music_folder::MusicFolder;
+use crate::findings::{Ended, Findings};
 use crate::person::{say, Input, Person};
-use crate::receiver::{PlayerAction, Receiver};
-use crate::silent_player::SilentPlayer;
+use crate::receiver::Receiver;
+use crate::silent_device::{Happened, News, SilentDevice};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use kiln_core::dirs::AppDirs;
@@ -25,8 +23,8 @@ use librespot_core::dealer::manager::Reply;
 use librespot_core::dealer::protocol::{Message as DealerMessage, PayloadValue};
 use librespot_core::error::ErrorKind;
 use librespot_core::Session;
-use librespot_playback::player::{PlayerEvent, PlayerEventChannel};
 use librespot_protocol::connect as pb;
+use markify_local_files::music_folder::MusicFolder;
 use protobuf::Message;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -239,13 +237,6 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?)
 }
 
-/// The file decoding now, and which of the received songs it is
-struct NowDecoding {
-    song: usize,
-    player: SilentPlayer,
-    events: PlayerEventChannel,
-}
-
 async fn run(
     home: &Path,
     options: &ListenOptions,
@@ -296,12 +287,8 @@ async fn run(
     }
 
     let device = announcement::device_info(options.variant, session.device_id(), &session.client_id());
-    let mut receiver = Receiver::new(device, session.session_id(), music.cloned());
-    let mut decoding: Option<NowDecoding> = None;
-    // Spotify has shown this device as the active one since the last handoff.
-    // Until then, "another device is active" is only old news.
-    let mut shown_active = false;
-    let mut last_facts = Vec::new();
+    let receiver = Receiver::new(device, session.session_id(), music.cloned());
+    let mut device = SilentDevice::new(receiver, findings);
 
     let deadline = tokio::time::sleep(options.at_most);
     let first_connection = tokio::time::sleep(REQUEST_PATIENCE);
@@ -309,20 +296,20 @@ async fn run(
     let mut check = tokio::time::interval(Duration::from_secs(1));
 
     let ended: Result<Ended, Failure> = loop {
-        let mut news = News::Nothing;
+        let mut happened = Happened::default();
         let mut seen: Option<pb::Cluster> = None;
         tokio::select! {
             id = connection_ids.next() => match id {
                 Some(Ok(id)) => {
                     session.set_connection_id(&id);
-                    let request = receiver.put_state(pb::PutStateReason::NEW_DEVICE, now_ms());
+                    let request = device.put_state(pb::PutStateReason::NEW_DEVICE, now_ms());
                     match ask_spotify("registering the device", session.spclient().put_connect_state_request(&request)).await {
                         Ok(answer) => {
                             log.note(format!("registered as {:?}", options.variant.device_name()));
                             seen = pb::Cluster::parse_from_bytes(&answer).ok();
                             // Again after every reconnection, but shown once
-                            if !findings.registered {
-                                findings.registered = true;
+                            if !device.findings.registered {
+                                device.findings.registered = true;
                                 say(&format!("\n{}\n\nAnything else you type is logged as your note.\n", options.steps));
                             }
                         }
@@ -332,7 +319,7 @@ async fn run(
                 Some(Err(e)) => log.note(format!("a connection message couldn't be read: {e}")),
                 None => break Err(failure("listening for Spotify's messages", "the push channel closed")),
             },
-            _ = &mut first_connection, if !findings.registered => break Err(failure("registering the device", "Spotify sent no connection id")),
+            _ = &mut first_connection, if !device.findings.registered => break Err(failure("registering the device", "Spotify sent no connection id")),
             update = clusters.next() => match update {
                 Some(Ok(update)) => seen = update.cluster.into_option(),
                 Some(Err(e)) => log.note(format!("a cluster update couldn't be read: {e}")),
@@ -340,54 +327,13 @@ async fn run(
             },
             command = commands.next() => match command {
                 Some((request, reply)) => {
-                    let was_active = receiver.is_active();
-                    let mut outcome = receiver.receive(request, now_ms());
-                    if let Some(h) = &outcome.handoff {
-                        log.note(format!("RECEIVED {} from {} (named by {:?}, at {} ms, {})", h.song_uri, h.played_from.kind(), h.named_by, h.position_ms, if h.paused { "paused" } else { "playing" }));
-                        findings.songs.push(ReceivedSong::new(h.clone(), outcome.file.clone()));
-                    }
-                    match outcome.action.take() {
-                        Some(PlayerAction::Load { file, position_ms, paused }) => {
-                            shown_active = false;
-                            // The old one stops before the new one starts
-                            settle(&mut decoding, findings);
-                            match SilentPlayer::start(session.clone(), &file, position_ms, paused) {
-                                Ok(player) => decoding = Some(NowDecoding { song: findings.songs.len() - 1, events: player.events(), player }),
-                                Err(e) => {
-                                    receiver.stop();
-                                    outcome.accepted = false;
-                                    outcome.account += &format!("; it can't be played: {e:#}");
-                                    if let Some(song) = findings.songs.last_mut() { song.player_failed = true }
-                                    if was_active { news = News::Stopped }
-                                }
-                            }
-                        }
-                        Some(PlayerAction::Pause) => if let Some(d) = &decoding { d.player.pause() },
-                        Some(PlayerAction::Resume) => if let Some(d) = &decoding { d.player.resume() },
-                        Some(PlayerAction::Seek(to)) => if let Some(d) = &decoding { d.player.seek(to) },
-                        None => {}
-                    }
-                    log.note(format!("{} -> {}", outcome.account, if outcome.accepted { "accepted" } else { "refused" }));
-                    let _ = reply.send(if outcome.accepted { Reply::Success } else { Reply::Failure });
-                    if outcome.accepted { news = News::StateChanged }
+                    let (accepted, after) = device.take_command(request, now_ms());
+                    let _ = reply.send(if accepted { Reply::Success } else { Reply::Failure });
+                    happened = after;
                 }
                 None => break Err(failure("listening for Spotify's messages", "the push channel closed")),
             },
-            event = next_event(&mut decoding) => match event {
-                Some(PlayerEvent::Playing { position_ms, .. }) => log.note(format!("the player has the file open, at {position_ms} ms")),
-                Some(PlayerEvent::EndOfTrack { .. }) => {
-                    log.note("the file played to its end");
-                    if let Some(d) = &decoding { findings.songs[d.song].played_to_end = true }
-                    news = News::Stopped;
-                }
-                // `None`: the player crashed
-                Some(PlayerEvent::Unavailable { .. }) | None => {
-                    log.note("librespot's player couldn't play the file");
-                    if let Some(d) = &decoding { findings.songs[d.song].player_failed = true }
-                    news = News::Stopped;
-                }
-                Some(_) => {}
-            },
+            after = device.next_player_event() => happened = after,
             input = person.next() => match input {
                 Input::Stop => break Ok(Ended::Interrupted),
                 Input::Line(line) if line.eq_ignore_ascii_case("q") => break Ok(Ended::ByThePerson),
@@ -402,42 +348,26 @@ async fn run(
                 if session.is_invalid() {
                     break Err(failure("staying connected", "the connection to Spotify dropped"));
                 }
-                if let Some(d) = &decoding {
-                    let song = &mut findings.songs[d.song];
-                    let before = song.was_decoded();
-                    song.decoded_seconds = d.player.decoded_seconds();
-                    if song.was_decoded() && !before {
-                        log.note("DECODED: sound is coming out of the file (and is dropped)");
-                    }
-                }
+                happened.notes.extend(device.note_progress().map(String::from));
             }
         }
+        happened.notes.iter().for_each(|note| log.note(note));
+        let mut news = happened.news;
         if let Some(cluster) = seen {
-            findings.see(&cluster);
-            let facts = cluster_facts::describe(&cluster, &findings.own_id);
-            if facts != last_facts {
-                facts.iter().for_each(|fact| log.note(fact));
-                if findings.other_devices().next().is_none() {
-                    log.note("Spotify lists no other device. If your Spotify app is open, the browser signed in to another account: stop, run `local-files-probe forget`, and start again");
-                }
-                last_facts = facts;
-            }
-            if cluster.active_device_id == findings.own_id {
-                shown_active = true;
-            } else if shown_active && receiver.is_active() {
-                log.note("playback has left the probe");
+            let after = device.see(&cluster);
+            after.notes.iter().for_each(|note| log.note(note));
+            if after.news == News::Stopped {
                 news = News::Stopped;
             }
         }
         let told = match news {
             News::Nothing => Ok(()),
             News::StateChanged => {
-                let request = receiver.put_state(pb::PutStateReason::PLAYER_STATE_CHANGED, now_ms());
+                let request = device.put_state(pb::PutStateReason::PLAYER_STATE_CHANGED, now_ms());
                 ask_spotify("publishing the player state", session.spclient().put_connect_state_request(&request)).await.map(drop)
             }
             News::Stopped => {
-                receiver.stop();
-                settle(&mut decoding, findings);
+                device.stop();
                 ask_spotify("saying that nothing plays here", session.spclient().put_connect_state_inactive(false)).await.map(drop)
             }
         };
@@ -446,9 +376,9 @@ async fn run(
         }
     };
 
-    settle(&mut decoding, findings);
-    if findings.registered {
-        if receiver.is_active() {
+    device.settle();
+    if device.findings.registered {
+        if device.is_active() {
             let _ = ask_spotify("saying that nothing plays here", session.spclient().put_connect_state_inactive(false)).await;
         }
         match ask_spotify("taking the device off the account", session.spclient().delete_connect_state_request()).await {
@@ -458,28 +388,6 @@ async fn run(
     }
     session.shutdown();
     ended
-}
-
-/// Ends the decoding, and keeps how much there was
-fn settle(decoding: &mut Option<NowDecoding>, findings: &mut Findings) {
-    if let Some(d) = decoding.take() {
-        findings.songs[d.song].decoded_seconds = d.player.decoded_seconds();
-    }
-}
-
-/// What Spotify has to be told after an event
-enum News {
-    Nothing,
-    StateChanged,
-    /// Nothing plays here any more
-    Stopped,
-}
-
-async fn next_event(decoding: &mut Option<NowDecoding>) -> Option<PlayerEvent> {
-    match decoding {
-        Some(d) => d.events.recv().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]
