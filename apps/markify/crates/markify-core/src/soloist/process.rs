@@ -321,6 +321,15 @@ struct State {
     speaker_name: SpeakerName,
     /// The name the next one starts with
     next_speaker_name: SpeakerName,
+    /// Start Soloist again for `next_speaker_name`, if it's another one
+    restart_for_name: bool,
+}
+
+impl State {
+    /// The running Soloist is to be stopped and started again
+    fn restart_due(&self) -> bool {
+        self.restart || self.restart_for_name && self.next_speaker_name != self.speaker_name
+    }
 }
 
 struct Inner {
@@ -365,6 +374,7 @@ impl Supervisor {
                 login_failed: false,
                 speaker_name: speaker_name.clone(),
                 next_speaker_name: speaker_name,
+                restart_for_name: false,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -462,11 +472,11 @@ impl Supervisor {
     /// `restart_now` starts it again (on the same data folder, which holds
     /// its device id and its sign-in); else the name comes with its next
     /// start, whatever that is for. The name it has already never restarts it.
+    /// The last rename counts: back to the name it has, before it was
+    /// stopped for another one, leaves it running.
     pub fn rename(&self, name: SpeakerName, restart_now: bool) {
         let mut s = self.inner().lock();
-        if restart_now && name != s.speaker_name {
-            s.restart = true;
-        }
+        s.restart_for_name = restart_now;
         s.next_speaker_name = name;
         drop(s);
         self.inner().changed.notify_all();
@@ -783,7 +793,7 @@ fn run_once(inner: &Arc<Inner>) -> Ended {
     // A restart asked for just as the last one ended on its own is done
     let speaker_name = {
         let mut s = inner.lock();
-        s.restart = false;
+        (s.restart, s.restart_for_name) = (false, false);
         s.login_failed = false;
         if s.next_speaker_name != s.speaker_name {
             log::info!("[soloist] renamed: {} is {} from now on", s.speaker_name, s.next_speaker_name);
@@ -952,7 +962,7 @@ fn watch_child(inner: &Arc<Inner>, child: &mut Child, pid: u32, port_file: &Path
             terminate(child);
             return Ended::Stopping;
         }
-        if std::mem::take(&mut inner.lock().restart) {
+        if inner.lock().restart_due() {
             log::warn!("[soloist] restarting it (asked to)");
             terminate(child);
             inner.lock().pid = None;
@@ -1463,6 +1473,33 @@ while true; do sleep 0.1; done"#;
         let (third, _) = running_as(&sup, "Den");
         assert!(third != second && !alive(second));
         assert_eq!(starts(), 3);
+        sup.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Renamed and at once back: nothing to restart for. A restart asked
+    /// for by something else in between still happens.
+    #[test]
+    fn a_rename_taken_back_restarts_nothing() {
+        let dir = tempdir("rename-back");
+        let name = |name: &str| SpeakerName::new(name).unwrap();
+        let sup = Supervisor::start(config(fake(&dir, SAYS_ITS_NAME), &dir, "k"));
+        let starts = || std::fs::read_to_string(dir.join("argv")).unwrap().lines().count();
+        let (first, _) = running_as(&sup, "Markify Test");
+        sup.rename(name("Den"), true);
+        sup.rename(name("Markify Test"), true);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!((running_as(&sup, "Markify Test").0, starts()), (first, 1));
+
+        sup.rename(name("Den"), true);
+        assert!(sup.restart());
+        sup.rename(name("Markify Test"), true);
+        let until = Instant::now() + Duration::from_secs(10);
+        while starts() < 2 {
+            assert!(Instant::now() < until, "the other restart was dropped too");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(running_as(&sup, "Markify Test").0, first);
         sup.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
