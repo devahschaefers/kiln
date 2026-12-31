@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1100">
+  <title>Markify</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/window.css">
+  <link rel="stylesheet" href="css/widgets.css">
+  <link rel="stylesheet" href="css/sidebar.css">
+  <link rel="stylesheet" href="css/songs.css">
+  <link rel="stylesheet" href="css/pages.css">
+  <link rel="stylesheet" href="css/bar.css">
+  <link rel="stylesheet" href="css/queue.css">
+  <link rel="stylesheet" href="css/lyrics.css">
+  <link rel="stylesheet" href="css/now-playing.css">
+  <link rel="stylesheet" href="css/overlays.css">
+</head>
+<body>
+  <!-- The window's layers, bottom to top, as in apps/markify's views/root.rs.
+       js/main.js says which file draws which. -->
+  <div id="wash"></div>
+  <nav id="sidebar" data-name="Sidebar"></nav>
+  <main id="page" tabindex="-1" data-name="Page"></main>
+  <div id="over-page"></div>
+  <aside id="queue"></aside>
+  <div id="full-window"></div>
+  <footer id="bar"></footer>
+  <div id="toast"></div>
+  <div id="dialogs"></div>
+  <div id="palette"></div>
+  <div id="menu"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

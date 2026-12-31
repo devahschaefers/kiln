@@ -1,0 +1,73 @@
+// Dialogs: a new playlist, a playlist's details, deleting one, signing out (views/playlist_dialog.rs,
+// account.rs). The address says which is open: dialog=new-playlist, edit:<id>, delete:<id>, sign-out
+
+import { actions } from "../actions.js";
+import { address, change, go } from "../address.js";
+import { focusOn } from "../draw.js";
+import { html } from "../html.js";
+import * as library from "../library.js";
+import { playlistWith } from "../library.js";
+import { done, songsOf } from "../song-actions.js";
+import { cover, outlineButton, primaryButton, textAction } from "../widgets.js";
+
+/** The songs a new playlist begins with */
+let firstSongs = [];
+
+export function dialogs() {
+  const { dialog } = address.options;
+  if (!dialog) return null;
+  const [kind, id] = dialog.split(":");
+  const playlist = playlistWith(id);
+  const box = { "new-playlist": () => details("New playlist", null, "Create"), edit: () => playlist && details("Edit details", playlist, "Save"), delete: () => playlist && ask(`Delete “${playlist.name}”?`, "Delete", `delete-playlist ${id}`, "danger"), "sign-out": () => ask("Sign out of Spotify?", "Sign out", "sign-out") }[kind]?.();
+  return box && html`<div class="scrim" data-do="dismiss-scrim">${box}</div>`;
+}
+
+const buttons = (name, does, kind) => html`<div class="buttons">${outlineButton("Cancel", "close-dialog")}${primaryButton(name, does, { kind })}</div>`;
+
+const ask = (question, name, does, kind) => html`<div class="modal dialog narrow" data-name="${question}"><h1>${question}</h1>${buttons(name, does, kind)}</div>`;
+
+function details(title, playlist, name) {
+  const fields = html`
+    <div class="fields">
+      <input class="playlist-name" value="${playlist?.name}" placeholder="Name" aria-label="Name" data-name="Name field">
+      <input class="playlist-description" value="${playlist?.description}" placeholder="Description" aria-label="Description" data-name="Description field">
+    </div>`;
+  return html`
+    <div class="modal dialog ${playlist && "with-cover"}" data-name="${title} dialog">
+      <h1>${title}</h1>
+      ${playlist ? html`<div class="beside"><div class="cover-side">${cover(playlist, 128)}${textAction("Change cover", "close-dialog")}</div>${fields}</div>` : fields}
+      ${buttons(name, playlist ? `save-playlist ${playlist.id}` : "create-playlist")}
+    </div>`;
+}
+
+const written = (field) => document.querySelector(`.playlist-${field}`).value.trim();
+const close = () => change({ dialog: null });
+
+export function confirmDialog() { document.querySelector(".dialog .primary-button")?.click(); }
+
+actions({
+  "new-playlist": (target) => { firstSongs = target ? songsOf(target) : []; focusOn(".playlist-name"); change({ dialog: "new-playlist", menu: null, at: null }); },
+  "edit-playlist": (id) => { focusOn(".playlist-name"); change({ dialog: `edit:${id}`, menu: null, at: null }); },
+  "ask-to-delete": (id) => change({ dialog: `delete:${id}`, menu: null, at: null }),
+  "ask-to-sign-out": () => change({ dialog: "sign-out", palette: null }),
+  "close-dialog": close,
+  "dismiss-scrim": (_, event) => { if (event.target.classList.contains("scrim")) change({ dialog: null, palette: null }); },
+  "create-playlist"() {
+    const playlist = library.makePlaylist(written("name") || "New playlist", written("description"), firstSongs);
+    close();
+    go(`playlist/${playlist.id}`);
+  },
+  "save-playlist"(id) {
+    library.changePlaylist(id, { name: written("name") || playlistWith(id).name, description: written("description") });
+    close();
+  },
+  "delete-playlist"(id) {
+    const before = library.library();
+    const { name } = playlistWith(id);
+    library.deletePlaylist(id);
+    close();
+    if (address.page === `playlist/${id}`) go("library/playlists");
+    done(`Deleted “${name}”`, () => library.keepLibrary(before));
+  },
+  "sign-out": () => go("sign-in"),
+});

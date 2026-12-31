@@ -1,0 +1,47 @@
+/* Now Playing over the whole window (views/now_playing.rs) */
+
+.now-playing {
+  /* What is under the cover takes 216; the cover what is left of the height, up to 620 */
+  --side: clamp(160px, min(100vh - 384px, 40vw), 620px);
+  position: absolute; inset: 0; overflow: hidden; background: var(--bg);
+}
+.blurred { position: absolute; inset: -20%; filter: blur(110px) saturate(1.25) brightness(.36); animation: appear 1.8s; }
+.blurred img { position: absolute; width: 100%; height: 100%; object-fit: fill; animation: wander 67s ease-in-out infinite alternate; }
+.blurred img + img { opacity: .5; transform: scale(-1.2, 1.2); animation: none; }
+@keyframes wander { to { transform: translate(5%, -4%) scale(1.1); } }
+body:not(.is-playing) .blurred img { animation-play-state: paused; }
+.shade { position: absolute; inset: 0; background: linear-gradient(rgb(21 21 21 / .4), transparent 22%), linear-gradient(transparent 50%, rgb(21 21 21 / .55)), rgb(21 21 21 / .12); }
+
+.now-playing .column { position: absolute; left: 50%; top: 50%; width: max(var(--side), 216px); transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
+.now-playing .column > .cover { width: var(--side); border-radius: 8px; box-shadow: 0 24px 64px rgb(0 0 0 / .42); }
+.now-playing .name { align-self: stretch; margin-top: 30px; height: 34px; font-size: 26px; line-height: 34px; font-weight: 600; color: var(--ink); }
+.now-playing .name:hover { text-decoration: underline; }
+.now-playing .under-name { align-self: stretch; margin-top: 4px; height: 22px; font-size: 15px; line-height: 22px; color: var(--dim); }
+.now-playing .under-name .artists { color: var(--body); }
+.now-playing .dot { margin: 0 7px; color: var(--label); }
+.now-playing .seek { align-self: stretch; margin-top: 26px; height: 30px; }
+.now-playing .seek .line > .track { background: rgb(255 255 255 / .16); }
+.now-playing .line .knob { width: 12px; height: 12px; }
+.now-playing .times { display: flex; justify-content: space-between; height: 16px; font-size: 11.5px; line-height: 16px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.now-playing .transport-buttons { margin-top: 14px; height: 56px; gap: 22px; }
+.now-playing .transport-button:not(.on) { color: var(--bright); }
+.now-playing .transport-button:hover { background: rgb(255 255 255 / .07); }
+
+.playing-from { position: absolute; left: 40px; top: 48px; max-width: 260px; display: flex; flex-direction: column; font-size: 12px; line-height: 18px; color: var(--meta); }
+.playing-from .place { font-size: 13.5px; line-height: 20px; color: var(--body); }
+.playing-from:hover .place { text-decoration: underline; }
+.corner { position: absolute; right: 32px; top: 48px; display: flex; gap: 4px; }
+.corner .over-window-button { position: static; }
+
+.next-up { position: absolute; right: 32px; bottom: 36px; width: 260px; }
+.next-up .label { padding: 0 8px; margin-bottom: 4px; font-size: 12px; color: var(--meta); }
+.next-row { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 8px; }
+.next-row:nth-child(2) { opacity: .9; } .next-row:nth-child(3) { opacity: .7; } .next-row:nth-child(4) { opacity: .5; }
+.next-row .text { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.next-row .title { font-size: 13px; color: var(--strong); }
+.next-row .artists { font-size: 12px; color: var(--meta); }
+@media (max-width: 1100px) { .next-up { display: none; } }
+
+/* Left alone while it plays, only the cover and the name stay */
+.now-playing :is(.seek, .transport-buttons, .corner, .playing-from, .next-up) { transition: opacity .24s; }
+.resting .now-playing :is(.seek, .transport-buttons, .corner, .playing-from, .next-up) { opacity: 0; transition: opacity 1.4s; }

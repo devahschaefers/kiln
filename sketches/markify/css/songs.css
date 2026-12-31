@@ -1,0 +1,74 @@
+/* Lists of songs and cards with covers (hearth/src/music.rs, views/pages.rs) */
+
+.song-row {
+  display: flex; align-items: center; gap: 14px; height: var(--track-row); margin: 0 -12px; padding: 0 12px; border-radius: 8px;
+}
+.compact > .song-row { height: var(--track-row-compact); }
+.song-row:hover { background: var(--veil-row); }
+.song-row.at { background: var(--veil-hover-strong); }
+.song-row.among { background: var(--selected-row); }
+.song-row.among.at { background: var(--selected-row-cursor); }
+.song-row.joined-above { border-top-left-radius: 0; border-top-right-radius: 0; }
+.song-row.joined-below { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.song-row.gone > :not(.trail) { opacity: .55; }
+
+.song-row .lead { position: relative; flex: none; width: 40px; height: 40px; border-radius: 4px; overflow: hidden; }
+.song-row .lead.number { width: 28px; height: 28px; display: flex; align-items: center; justify-content: flex-end; }
+.song-row .number { font-size: 13.5px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.song-row .over { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink); --glyph: 15px; opacity: 0; }
+.song-row .art .over { background: rgb(0 0 0 / .5); }
+.song-row .lead.number .over { place-items: center end; --glyph: 13px; }
+.song-row:hover .over, .song-row.playing .over { opacity: 1; }
+.song-row.gone .over { opacity: 0; }
+.song-row:hover .number.number, .song-row.playing .lead .number { opacity: 0; }
+.song-row.gone:hover .number.number { opacity: 1; }
+.song-row.playing:not(:hover) .over > .icon, .song-row:hover .bars { display: none; }
+
+/* Three level bars, moving while it plays */
+.bars { display: flex; align-items: flex-end; gap: 2px; height: 14px; }
+.bars i { width: 3px; height: 100%; border-radius: 1px; background: var(--accent); transform-origin: bottom; animation: level .78s ease-in-out infinite alternate; }
+.bars i:nth-child(1) { transform: scaleY(.55); }
+.bars i:nth-child(2) { animation-duration: .62s; animation-delay: -.3s; }
+.bars i:nth-child(3) { transform: scaleY(.75); animation-duration: .9s; animation-delay: -.5s; }
+@keyframes level { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
+
+.song-row .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.song-row .title { display: flex; align-items: center; gap: 6px; font-size: 14.5px; line-height: 19px; color: var(--strong); }
+.song-row.current .title > .truncated:first-child { color: var(--accent); }
+.song-row .explicit { flex: none; font-size: 10.5px; font-weight: 500; color: var(--hint); }
+.song-row .artists, .song-row .with { font-size: 13px; line-height: 17px; color: var(--meta); }
+.song-row .with { line-height: 19px; }
+.song-row .album { flex: 1; font-size: 13.5px; color: var(--dim); padding-left: 10px; }
+.song-row .trail { flex: none; width: 124px; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.song-row .time { min-width: 38px; text-align: right; font-size: 13.5px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.verbs { flex: none; display: flex; gap: 2px; visibility: hidden; --box: 40px; --glyph: 18px; }
+:hover > .verbs, :hover > .trail > .verbs, :hover > .under > .verbs { visibility: visible; }
+
+@container page (max-width: 560px) { .song-row .album { display: none; } }
+@container page (max-width: 380px) { .song-row .trail { width: auto; } .song-row .verbs { display: none; } }
+
+/* Cards */
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(calc(var(--min-card) + var(--card-gap)), 50%), 1fr)); margin: 0 -12px; }
+.card-grid[data-rows="1"] { grid-template-rows: auto; grid-auto-rows: 0; overflow: hidden; }
+.card-grid[data-rows="2"] { grid-template-rows: auto auto; grid-auto-rows: 0; overflow: hidden; }
+.card { position: relative; min-width: 0; padding: 12px; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+.card:hover { background: var(--veil-row); }
+.card .art { position: relative; margin-bottom: 9px; }
+.card .play-button { position: absolute; right: 8px; bottom: 8px; box-shadow: var(--toast-shadow); opacity: 0; }
+.card:hover .play-button, .card.playing .play-button { opacity: 1; }
+.card > .title { font-size: 14px; color: var(--strong); }
+.card .under { position: relative; margin-top: 3px; display: flex; }
+.card .subtitle { font-size: 12.5px; color: var(--meta); }
+.card .verbs { position: absolute; left: -7px; right: 0; top: 50%; transform: translateY(-50%); --box: 30px; --glyph: 16px; }
+.card:not(.round):hover .subtitle { visibility: hidden; }
+.card.round { align-items: center; text-align: center; }
+.card.round .art { width: 100%; }
+.card.round > .title, .card.round .under { max-width: 100%; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(200px, (100% - 36px) / 4), 1fr)); gap: 12px; }
+.tile { position: relative; display: flex; align-items: center; gap: 12px; height: 64px; padding: 8px; border-radius: 8px; background: var(--pill); overflow: hidden; }
+.tile:hover { background: var(--row); }
+.tile .text { min-width: 0; display: flex; flex-direction: column; }
+.tile .title { font-size: 13.5px; color: var(--strong); }
+.tile .subtitle { font-size: 12px; line-height: 17px; color: var(--meta); }
+.tile .verbs { position: absolute; right: 0; top: 0; bottom: 0; padding: 0 8px 0 24px; align-items: center; background: linear-gradient(90deg, transparent, var(--row) 24px); --box: 32px; --glyph: 16px; }

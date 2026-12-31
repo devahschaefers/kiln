@@ -1,0 +1,22 @@
+[
+  { "name": "Home", "path": "#/home" },
+  { "name": "Playlist, playing, with the queue", "path": "#/playlist/deep-focus?song=silver-again/2&t=61&context=playlist/deep-focus&queued=fever/3,dear-fire/5&queue=open" },
+  { "name": "Album", "path": "#/album/the-pilot?song=the-pilot/3&t=42" },
+  { "name": "Liked Songs", "path": "#/liked" },
+  { "name": "Songs selected", "path": "#/liked?rows=2-5" },
+  { "name": "Artist", "path": "#/artist/elio-kestrel" },
+  { "name": "Search", "path": "#/search" },
+  { "name": "Search results", "path": "#/search?q=tide" },
+  { "name": "Library", "path": "#/library/playlists" },
+  { "name": "Library, folder open", "path": "#/library/playlists?folder=Moods" },
+  { "name": "Library as a list", "path": "#/library/albums?as=list" },
+  { "name": "Lyrics", "path": "#/lyrics?song=summer-velvet-tide/3&t=112&context=album/summer-velvet-tide" },
+  { "name": "Now Playing", "path": "#/now-playing?song=summer-velvet-tide/3&t=112&context=album/summer-velvet-tide" },
+  { "name": "Song menu", "path": "#/playlist/deep-focus?menu=row:3&at=560,500&rows=3" },
+  { "name": "Devices", "path": "#/home?menu=devices&at=1276,844&song=summer-velvet-tide/3&t=84&device=pixel" },
+  { "name": "Go to anything (⌘K)", "path": "#/album/the-pilot?palette=" },
+  { "name": "New playlist", "path": "#/library/playlists?dialog=new-playlist" },
+  { "name": "Edit playlist", "path": "#/playlist/deep-focus?dialog=edit:deep-focus" },
+  { "name": "Sign in", "path": "#/sign-in" },
+  { "name": "Set up playback", "path": "#/set-up" }
+]

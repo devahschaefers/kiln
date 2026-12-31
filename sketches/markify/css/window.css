@@ -1,0 +1,76 @@
+/* The window's layers (views/root.rs): sidebar, page, queue, and the bar along the bottom */
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--body);
+  font: 14px/1.618 var(--font);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button, input { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; border-radius: 0; }
+button { cursor: default; text-align: left; line-height: inherit; }
+input { outline: none; min-width: 0; -webkit-user-select: text; user-select: text; }
+input::placeholder { color: var(--hint); opacity: 1; }
+::selection { background: var(--selection); }
+h1, h2, p { margin: 0; font: inherit; }
+img { display: block; }
+.truncated { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.spacer { flex: 1; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+input:focus-visible, [tabindex="-1"]:focus-visible { outline: none; }
+
+/* A cover's colour behind the whole window, sidebar too; it goes up as the page is scrolled */
+#wash { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+.wash { position: absolute; inset: 0 0 auto; height: 440px; background: linear-gradient(var(--top), var(--bg)); animation: appear .4s ease-in-out; }
+
+#sidebar { position: fixed; left: 0; top: 0; bottom: var(--bar-height); width: var(--sidebar); }
+
+#page {
+  position: fixed; left: var(--sidebar); right: 0; top: 0; bottom: var(--bar-height);
+  overflow: hidden auto; container: page / inline-size; scrollbar-width: none; outline: none;
+}
+#page::-webkit-scrollbar { display: none; }
+.queue-open #page, .queue-open #over-page { right: var(--queue-panel); }
+.page { padding: 54px var(--page-x) 48px; min-height: 100%; }
+
+/* What stays in place over the page: its fades, the arrows, the small header, the bar of a selection */
+#over-page { position: fixed; left: var(--sidebar); right: 0; top: 0; bottom: var(--bar-height); pointer-events: none; }
+#over-page > * { pointer-events: auto; }
+.page-fade-top, .page-fade-bottom { position: absolute; left: 0; right: 0; pointer-events: none !important; }
+.page-fade-top {
+  --shown: min(var(--scrolled, 0) / 60, 1);
+  top: 0; height: calc(54px + 24px * var(--shown)); opacity: min(var(--scrolled, 0) / 24, 1);
+  background: linear-gradient(var(--bg), rgb(21 21 21 / .96) calc(45% + 25% * var(--shown)), transparent);
+}
+.page-fade-bottom { bottom: 0; height: 28px; background: linear-gradient(transparent, var(--bg)); }
+
+.page-arrows { position: absolute; left: 34px; top: 12px; height: 26px; display: flex; align-items: center; }
+.page-arrow { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: rgb(255 255 255 / .6); }
+.page-arrow .icon { --glyph: 16px; }
+.page-arrow:hover { background: rgb(255 255 255 / .07); }
+.page-arrow:disabled { color: rgb(255 255 255 / .18); background: none; }
+.mini-header { display: flex; align-items: center; gap: 10px; margin-left: 10px; opacity: calc((var(--scrolled, 0) - 240) / 60); }
+.mini-header .name { max-width: 360px; font-size: 13.5px; font-weight: 500; color: var(--ink); }
+.over-page-hidden { display: none; }
+
+#bar { position: fixed; left: 0; right: 0; bottom: 0; height: var(--bar-height); }
+#queue { position: fixed; right: 0; top: 0; bottom: var(--bar-height); width: var(--queue-panel); }
+#queue:empty { display: none; }
+
+#full-window { position: fixed; inset: 0; }
+#full-window:empty { display: none; }
+
+/* Under a page too narrow to share the window, the queue lies over it */
+@media (max-width: 811px) { .queue-open #page, .queue-open #over-page { right: 0; } #queue { box-shadow: var(--popover-shadow); } }
+
+.tooltip {
+  position: fixed; z-index: 10; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--edge);
+  background: var(--popover); color: var(--body); font-size: 12px; white-space: pre; pointer-events: none;
+}
+
+@keyframes appear { from { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } }

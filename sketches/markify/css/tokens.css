@@ -1,0 +1,79 @@
+/* Markify's theme under the names the app uses (hearth/src/theme.rs). There is one look: dark. */
+:root {
+  --font: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: Menlo, ui-monospace, monospace;
+
+  /* Grounds, dark to light */
+  --bg: #151515;
+  --pill: #1a1a1a;
+  --panel: #1c1c1c;
+  --popover: #1d1d1d;
+  --pill-hover: #1e1e1e;
+  --row: #1f1f1f;
+  --hover: #222222;
+  --hover-strong: #242424;
+  --line: #262626;
+  --line-strong: #2a2a2a;
+  --edge: #2e2e2e;
+  --button-hover: #2f2f2f;
+  --off: #333333;
+  --stack: #3a3a3a;
+  --rule-hover: #444444;
+
+  /* The same grounds where a cover's colour is behind them: white, so thin that on --bg it looks the
+     same (veil() in theme.rs) */
+  --veil-panel: rgb(255 255 255 / .0299);
+  --veil-row: rgb(255 255 255 / .0427);
+  --veil-hover: rgb(255 255 255 / .0556);
+  --veil-hover-strong: rgb(255 255 255 / .0641);
+
+  /* Text, bright to quiet */
+  --ink: #ffffff;
+  --strong: #dddddd;
+  --body: #cccccc;
+  --bright: #bbbbbb;
+  --muted: #aaaaaa;
+  --dim: #999999;
+  --quiet: #888888;
+  --meta: #7d7d7d;
+  --label: #707070;
+  --hint: #5e5e5e;
+
+  --accent: #6f9df0;
+  --accent-hover: #8db1f4;
+  --accent-light: #9cbcf5;
+  --on-accent: #10131a;
+  --danger: #e06c6c;
+  --warn: #e8b04c;
+  --focus-ring: rgb(111 157 240 / .6);
+  --selection: rgb(111 157 240 / .3);
+  --selected-row: rgb(111 157 240 / .11);
+  --selected-row-cursor: rgb(111 157 240 / .17);
+
+  --popover-shadow: 0 16px 48px rgb(0 0 0 / .5);
+  --toast-shadow: 0 6px 20px rgb(0 0 0 / .5);
+  --modal-shadow: 0 24px 64px rgb(0 0 0 / .55);
+  --scrim: rgb(0 0 0 / .35);
+
+  /* Sizes */
+  --drag-band: 30px;
+  --page-top: 24px;
+  --page-x: 40px;
+  --button: 34px;
+  --button-small: 30px;
+  --pill-icon: 36px;
+  --pill-glyph: 18px;
+  --button-pad: 10px;
+  --row-art: 40px;
+  --track-row: 56px;
+  --track-row-compact: 48px;
+  --header-art: 200px;
+  --bar-art: 56px;
+  --bar-height: 80px;
+  --sidebar: 232px;
+  --queue-panel: 340px;
+  --min-card: 156px;
+  --card-gap: 24px;
+
+  --ease-out-quint: cubic-bezier(.22, 1, .36, 1);
+}
