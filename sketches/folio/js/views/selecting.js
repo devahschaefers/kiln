@@ -98,7 +98,7 @@ function placeOf(node, offset, isStart) {
 }
 
 document.addEventListener("mousedown", (event) => {
-  if (event.button || !event.target.closest?.("#pages") || event.target.closest(".marks, .scrollbar")) return;
+  if (event.button || !event.target.closest?.("#pages") || event.target.closest("button, .floating, .scrollbar")) return;
   dragging = true;
   if (!event.shiftKey && selected) { selected = null; written = ""; changeWhileMoving({ select: null }); }
 });

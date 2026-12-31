@@ -11,20 +11,20 @@ import { currentPage, goToAnchor, layout, noticePlace, pushedPastPage, viewSize,
 import { icon, printedPage } from "../widgets.js";
 import { askPill, passageFlash } from "./ask-pill.js";
 import { findBar, matchesOn } from "./find.js";
-import { markupLayer, markupOver, marksOn } from "./markup.js";
+import { besideMarks, marksOn, markupStrip, pointerLook } from "./markup.js";
 import { noticePill } from "./notice.js";
 import { selectionOn } from "./selecting.js";
 
 export function reader() {
   const { width, height, boxes, zoom, turn } = layout();
   return html`<div class="reader" data-key="${openDocument().id}">
-    <div id="pages" class="pages ${address.options.markup && `tool-${address.options.markup}`}" data-name="Pages">
-      <div class="canvas" style="width:${width}px;height:${height}px">${boxes.map((box) => page(box, zoom, turn))}${askPill()}</div>
+    <div id="pages" class="pages ${pointerLook()}" data-name="Pages">
+      <div class="canvas" style="width:${width}px;height:${height}px">${boxes.map((box) => page(box, zoom, turn))}${askPill()}${besideMarks()}</div>
     </div>
     ${scrollbar(height)}
     ${pageIndicator()}
     ${findBar()}
-    ${markupOver()}
+    ${markupStrip()}
     ${linkHint()}
     ${noticePill()}
     ${address.options.drop && html`<div class="drop-over"><span>Drop to open</span></div>`}
@@ -40,7 +40,7 @@ function page({ page: number, x, y, width, height }, zoom, turn) {
   return html`<div class="page" data-key="${document_.id}:${number}" data-page="${number}" data-name="Page ${number}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px">
     <div class="page-inside" style="width:${w}px;height:${h}px;transform:scale(${zoom}) ${TURNED[turn]}">
       <div class="page-paper">${printedPage(document_, number)}${marksOn(number)}</div>
-      <div class="on-page">${selectionOn(number)}${matchesOn(number)}${passageFlash(number)}${markupLayer(number, zoom)}</div>
+      <div class="on-page">${selectionOn(number)}${matchesOn(number)}${passageFlash(number)}</div>
     </div>
     ${bookmark && html`<i class="ribbon" data-name="Bookmark on page ${number}"></i>`}
   </div>`;

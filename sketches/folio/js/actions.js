@@ -23,9 +23,9 @@ export function when(type, selector, task) {
 
 export function followClicks() {
   document.addEventListener("mousedown", (event) => {
-    if (address.options.menu && !event.target.closest(".menu, [data-opens-menu]")) change({ menu: null, at: null });
+    if (address.options.menu && !event.target.closest(".menu, .markup-card, .signature-menu, [data-opens-menu]")) change({ menu: null, at: null });
     // A button doesn't take the keys from the field being typed in, nor the selection from the text
-    if (event.target.closest("button, .menu") && !event.target.closest("input, textarea")) event.preventDefault();
+    if (event.target.closest("button, .menu, .markup-card, .signature-menu") && !event.target.closest("input, textarea")) event.preventDefault();
   });
   document.addEventListener("click", (event) => {
     const element = event.target.closest("[data-do]");

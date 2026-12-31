@@ -7,6 +7,7 @@ import { address, change } from "../address.js";
 import { draw } from "../draw.js";
 import { html } from "../html.js";
 import { closeTab, openDocument, unsaved } from "../library.js";
+import { dropUnsavedMarks, saveMarks } from "../marks.js";
 import { button, icon, toggle } from "../widgets.js";
 import { chatgptButton } from "./ask.js";
 import { notice } from "./notice.js";
@@ -58,7 +59,9 @@ const unsavedQuestion = () => html`<div class="sheet-panel unsaved" data-name="U
 export function closeSheet() { change({ settings: null, welcome: null, closing: null, signing: null }); }
 
 export function save() {
-  if (unsaved.delete(openDocument().id)) notice("Saved");
+  if (!unsaved.has(openDocument().id)) return;
+  saveMarks(openDocument());
+  notice("Saved");
 }
 
 actions({
@@ -67,6 +70,6 @@ actions({
   "toggle-motion": () => { calm = !calm; document.documentElement.toggleAttribute("data-calm", calm); draw(); },
   "show-key": () => { keyShown = !keyShown; draw(); },
   "use-account": (account) => change({ account: account === "plan" ? null : account }),
-  "close-unsaved": () => { const { id } = openDocument(); change({ closing: null }); closeTab(id); },
-  "save-and-close": () => { const { id } = openDocument(); unsaved.delete(id); change({ closing: null }); closeTab(id); },
+  "close-unsaved": () => { const { id } = openDocument(); dropUnsavedMarks(openDocument()); change({ closing: null }); closeTab(id); },
+  "save-and-close": () => { const { id } = openDocument(); saveMarks(openDocument()); change({ closing: null }); closeTab(id); },
 });

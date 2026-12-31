@@ -27,7 +27,7 @@
 //   ask         new, chats, or the name of a chat in data/chats.js; chats-with, words looked for;
 //               asking, what is typed in the field
 //   markup      the tool in hand: select, text, highlight, underline, strike, pen, rect, oval, line,
-//               arrow, note or signature
+//               arrow, note or signature; mark, the selected mark (their names: data/marks.js)
 //   present=1   presentation
 //   password    wrong: one was tried
 //
