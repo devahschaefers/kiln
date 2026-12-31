@@ -50,7 +50,10 @@ Each file says at its top which file of the app it copies. `js/main.js` lists th
   page (marks, matches, the selection) is placed in points. The selection is drawn by us, not by
   the browser: it stays while the keys are in another field.
 - `data-name="Find bar"` is what a person would call the thing. Give one to whatever you add.
-- `views.json` lists the views worth looking at, for `tools/sketch`.
+- `views.json` lists the views worth looking at, for `tools/sketch`. Pages are as wide as the window, so
+  what lies further down one is in sight in every window only with a place on it: `page=2.4` is 40% down.
+- The icons are the app's. Many are Lucide's (`icons/LICENSE-LUCIDE`), `chatgpt.svg` is OpenAI's mark, and
+  the rest are drawn for Folio.
 - The window is a Mac's on a Mac and a Linux one elsewhere; `system=mac` or `system=linux` in the
   address decides otherwise.
 
