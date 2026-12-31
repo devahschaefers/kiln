@@ -65,7 +65,7 @@ mark { background: none; color: var(--ink); font-weight: 600; }
 .line .fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--share) * 100%); border-radius: 2px; background: var(--accent); }
 .line .reach { position: absolute; inset: 0 auto 0 0; width: calc(var(--pointer, 0) * 100%); border-radius: 2px; background: rgb(255 255 255 / .22); opacity: 0; }
 .line .knob { position: absolute; left: calc(var(--share) * 100% - 5px); width: 10px; height: 10px; border-radius: 50%; background: var(--ink); opacity: 0; pointer-events: none; }
-.line:hover .reach, .line:hover .knob, .line.held .knob { opacity: 1; }
+.line:hover:not(.held) .reach, .line:hover .knob, .line.held .knob { opacity: 1; }
 
 /* Menus */
 .popover { background: var(--popover); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--popover-shadow); padding: 8px 0; font-size: 13.5px; }

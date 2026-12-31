@@ -69,7 +69,7 @@ function transport(song) {
 /** The time, the line to seek on, the length. The clock moves it by itself (below). */
 const seekRow = (song) => html`
   <div class="seek-row" data-name="Progress">
-    <span class="elapsed ${isPointedAt && "pointed"}" data-time="elapsed">${clock(timeShown())}</span>
+    <span class="elapsed ${isPointedAt() && "pointed"}" data-time="elapsed">${clock(timeShown())}</span>
     ${seekLine()}
     <span class="duration">${clock(song.ms)}</span>
   </div>`;
@@ -78,7 +78,7 @@ const seekRow = (song) => html`
 const line = (kind, share, name) => html`
   <span class="line ${held?.dataset.line === kind && "held"}" data-line="${kind}" style="--share:${share.toFixed(5)}" data-name="${name}"><span class="track"><span class="reach"></span><span class="fill"></span></span><span class="knob"></span></span>`;
 
-export const seekLine = () => line("seek", filledTo() / player.song.ms, "Progress bar");
+export const seekLine = () => line("seek", filledTo(), "Progress bar");
 
 const volume = () => {
   const loud = player.muted ? 0 : player.volume;
@@ -91,24 +91,28 @@ const volume = () => {
 // show where it would go to (slide_to and end_slide in views/root.rs).
 
 let held = null;
-/** Where the progress is pulled to, in ms */
+/** Which part of the song the progress is pulled to: 0.5 is its middle */
 let pulledTo = null;
-/** The time under the pointer while it is on the line without pulling */
-let isPointedAt = false;
-let pointedAt = 0;
+/** Which part of it the pointer is at while it rests on the bar's line */
+let pointedAt = null;
 
 /** (In its first second a song's line is still empty) */
-const filledTo = () => pulledTo ?? (player.at < 1000 ? 0 : player.at);
-export const timeShown = () => pulledTo ?? (isPointedAt ? pointedAt : player.at);
+const filledTo = () => pulledTo ?? (player.at < 1000 ? 0 : player.at / player.song.ms);
+/** Only the bar tells the time under the pointer: Now Playing doesn't */
+const isPointedAt = () => pulledTo == null && pointedAt != null && address.page !== "now-playing";
+export function timeShown() {
+  const part = pulledTo ?? (isPointedAt() ? pointedAt : null);
+  return part == null ? player.at : part * player.song.ms;
+}
 
 const shareAt = (element, x) => { const { left, width } = element.getBoundingClientRect(); return Math.min(Math.max((x - left) / width, 0), 1); };
 
 function showTime() {
   if (!player.song) return;
-  for (const element of document.querySelectorAll("[data-line='seek']")) element.style.setProperty("--share", (filledTo() / player.song.ms).toFixed(5));
+  for (const element of document.querySelectorAll("[data-line='seek']")) element.style.setProperty("--share", filledTo().toFixed(5));
   for (const element of document.querySelectorAll("[data-time='elapsed']")) {
     element.textContent = clock(timeShown());
-    element.classList.toggle("pointed", isPointedAt);
+    element.classList.toggle("pointed", isPointedAt());
   }
 }
 whenTimePasses(showTime);
@@ -116,17 +120,27 @@ whenTimePasses(showTime);
 function pull(x) {
   const share = shareAt(held, x);
   if (held.dataset.line === "volume") return setVolume(share);
-  pulledTo = share * player.song.ms;
+  pulledTo = share;
   showTime();
 }
 
-function letGo() {
+/** The pointer is over `element` now. (A finger rests on nothing.) */
+function point(element, { clientX, pointerType }) {
+  const seek = pointerType !== "touch" && element?.closest?.(".bar [data-line='seek']");
+  if (!seek && pointedAt == null) return;
+  pointedAt = seek ? shareAt(seek, clientX) : null;
+  if (seek) seek.style.setProperty("--pointer", pointedAt.toFixed(4));
+  showTime();
+}
+
+function letGo(event) {
   if (!held) return;
   held.classList.remove("held");
   held = null;
   const to = pulledTo;
   pulledTo = null;
-  if (to != null) playing.seek(to);
+  if (to != null) playing.seek(to * player.song.ms);
+  point(document.elementFromPoint(event.clientX, event.clientY), event);
 }
 
 /** In tenths, as the keys do it: from nothing while it is muted */
@@ -148,15 +162,8 @@ export function followLines() {
     pull(event.clientX);
   });
   document.addEventListener("pointermove", (event) => {
-    if (held) return pull(event.clientX);
-    const seek = event.target.closest?.("[data-line='seek']");
-    if (!seek && !isPointedAt) return;
-    isPointedAt = Boolean(seek);
-    if (seek) {
-      pointedAt = shareAt(seek, event.clientX) * player.song.ms;
-      seek.style.setProperty("--pointer", shareAt(seek, event.clientX).toFixed(4));
-    }
-    showTime();
+    if (held) pull(event.clientX);
+    else point(event.target, event);
   });
   for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, letGo);
 }
