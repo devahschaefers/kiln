@@ -32,20 +32,23 @@ const withSongs = (playlist) => ({ ...playlist, songs: songsOf(playlist.songs) }
 
 /** What is kept in the library, and what Spotify made and remembers for it */
 let kept;
+/** The same, as a reload brings it back */
+let keptAtFirst;
 export const library = () => kept;
 export const keepInLibrary = (changes) => { kept = { ...kept, ...changes }; };
-export const fillLibrary = () => keepInLibrary({
+const beginWith = (all) => { kept = all; keptAtFirst = all; };
+export const fillLibrary = () => beginWith({
   liked: songsOf(LIKED), playlists: PLAYLISTS.map(withSongs), savedAlbums: ALBUMS.slice(0, SAVED_ALBUMS), followedArtists: ARTISTS.slice(0, FOLLOWED_ARTISTS),
   mixes: MIXES.map(withSongs), playedLast: songsOf(PLAYED_LAST),
   recentSearches: RECENT_SEARCHES.search, recentLibrarySearches: RECENT_SEARCHES["library-search"],
 });
-export const emptyLibrary = () => keepInLibrary({ liked: [], playlists: [], savedAlbums: [], followedArtists: [], mixes: [], playedLast: [], recentSearches: [], recentLibrarySearches: [] });
+export const emptyLibrary = () => beginWith({ liked: [], playlists: [], savedAlbums: [], followedArtists: [], mixes: [], playedLast: [], recentSearches: [], recentLibrarySearches: [] });
 export const isLibraryEmpty = () => Object.values(kept).every((list) => list.length === 0);
 fillLibrary();
 
-export const playlistWith = (id) => [...kept.playlists, ...kept.mixes].find((playlist) => playlist.id === id);
+export const playlistWith = (id, { playlists, mixes } = kept) => [...playlists, ...mixes].find((playlist) => playlist.id === id);
 export const isLiked = (song) => kept.liked.includes(song);
-export const likedOf = (artist) => kept.liked.filter((song) => song.artists.includes(artist));
+export const likedOf = (artist, { liked } = kept) => liked.filter((song) => song.artists.includes(artist));
 export const albumsOf = (artist) => ALBUMS.filter((album) => album.artist === artist);
 
 /** An artist's songs, the "most popular" first: an order that stays the same */
@@ -115,13 +118,17 @@ const librarySongs = () => [...new Set([...kept.liked, ...kept.playlists.flatMap
 
 // Places songs are played from: "album/fever", "playlist/deep-focus", "artist/…", "liked", "liked-by/…"
 
-export function placeAt(page) {
+export const placeAt = (page) => placeIn(kept, page);
+/** The place as it is after a reload: without what was changed since */
+export const placeAfterReload = (page) => placeIn(keptAtFirst, page);
+
+function placeIn(library, page) {
   const [kind, id] = page.split(/\/(.*)/s);
-  const thing = { album: albumWith, playlist: playlistWith, artist: artistWith, "liked-by": artistWith }[kind]?.(id);
-  if (kind === "liked") return { page, name: "Liked Songs", songs: kept.liked };
+  const thing = { album: albumWith, playlist: playlistWith, artist: artistWith, "liked-by": artistWith }[kind]?.(id, library);
+  if (kind === "liked") return { page, name: "Liked Songs", songs: library.liked };
   if (!thing) return null;
   if (kind === "artist") return { page, thing, name: thing.name, songs: popularOf(thing) };
-  if (kind === "liked-by") return { page, thing, name: `Liked songs by ${thing.name}`, songs: likedOf(thing) };
+  if (kind === "liked-by") return { page, thing, name: `Liked songs by ${thing.name}`, songs: likedOf(thing, library) };
   return { page, thing, name: thing.name, songs: thing.songs };
 }
 

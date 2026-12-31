@@ -14,7 +14,7 @@
 //   palette   ⌘K is open, with these words
 //   dialog    new-playlist, edit:<playlist>, delete:<playlist>, sign-out
 //   update    ready: the pill of an update
-// What plays: song, t (seconds), context, queued, upcoming, shuffle, repeat, volume, device, queue (the panel)
+// What plays: song, t (seconds), context, queued, played, upcoming, shuffle, repeat, volume, device, queue (the panel)
 // Everywhere: folders, the playlist folders that are open (js/folders.js); account (js/account.js)
 //
 // `address` is the truth; the hash follows it.
