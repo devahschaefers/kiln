@@ -63,8 +63,11 @@ export function alikeTo(artist) {
 
 // Playlists
 
+let made = 0;
+
 export function makePlaylist(name, description, songs = []) {
-  const id = `new-${kept.playlists.length}`;
+  made += 1;
+  const id = `new-${made}`;
   const playlist = { id, name, description, owner: "You", own: true, editable: true, folders: [], cover: null, songs };
   keepInLibrary({ playlists: [playlist, ...kept.playlists] });
   return playlist;
