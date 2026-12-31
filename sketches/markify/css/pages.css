@@ -43,11 +43,13 @@
 .recent-row:hover > .glyph-button { visibility: visible; }
 
 /* The library */
-.library-toolbar { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; height: 30px; }
+/* In a narrow page the controls go under the tabs */
+.library-toolbar, .library-toolbar .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.library-toolbar { margin: 18px 0 10px; }
+.library-toolbar .controls { gap: 8px; }
 .tab { height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13.5px; color: var(--dim); }
 .tab:hover { color: var(--ink); }
 .tab.active { background: var(--hover-strong); color: var(--ink); }
-.tab + .tab { margin-left: -2px; }
 .filter { display: flex; align-items: center; gap: 8px; width: 200px; height: 30px; padding: 0 10px; border-radius: 7px; background: var(--pill); font-size: 13px; color: var(--quiet); }
 .filter:focus-within, .filter.with-words { background: var(--hover); }
 .filter input { flex: 1; font-size: 13.5px; color: var(--ink); }
@@ -55,7 +57,6 @@
 .library-toolbar .glyph-button.on { background: var(--hover); color: var(--ink); }
 .sort { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 150px; height: 30px; padding: 0 10px; margin-right: -10px; border-radius: 7px; font-size: 13.5px; color: var(--dim); }
 .sort:hover { color: var(--ink); }
-@container page (max-width: 760px) { .sort { min-width: 0; } .filter { width: 120px; } }
 .library-row, .folder-row { width: calc(100% + 20px); margin: 0 -10px; padding: 0 10px 0 calc(10px + 24px * var(--depth, 0)); }
 .folder-row > .icon { color: var(--quiet); }
 .library-row .trail-value { min-width: 44px; text-align: right; font-size: 13px; color: var(--meta); }

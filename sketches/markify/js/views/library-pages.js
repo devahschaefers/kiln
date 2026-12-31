@@ -30,11 +30,13 @@ export function libraryPage() {
     <div class="library-toolbar" data-name="Toolbar">
       ${Object.entries(TABS).map(([id, name]) => html`<button class="tab ${id === tab && "active"}" data-do="go-tab ${id}" data-name="${name} tab">${name}</button>`)}
       <span class="spacer"></span>
-      ${tab === "playlists" && glyphButton("New playlist  ⌘N", "plus", "new-playlist", { box: 30, glyph: 16 })}
-      <label class="filter ${filter && "with-words"}" data-name="Filter field">${icon("list-filter", 14)}<input class="filter-field" value="${filter}" placeholder="Filter" spellcheck="false" aria-label="Filter">${keyHint(filter ? "esc" : "/")}</label>
-      ${glyphButton("Search your library  ⇧⌘F", "search", "go library-search", { box: 30, glyph: 15 })}
-      <span class="as">${glyphButton("Grid", "layout-grid", "show-as grid", { box: 30, glyph: 15, on: as === "grid" })}${glyphButton("List", "list", "show-as list", { box: 30, glyph: 15, on: as === "list" })}</span>
-      <button class="sort" data-do="open-sort" data-name="Sort button">${sortNow()}${icon("chevron-down", 13)}</button>
+      <div class="controls">
+        ${tab === "playlists" && glyphButton("New playlist  ⌘N", "plus", "new-playlist", { box: 30, glyph: 16 })}
+        <label class="filter ${filter && "with-words"}" data-name="Filter field">${icon("list-filter", 14)}<input class="filter-field" value="${filter}" placeholder="Filter" spellcheck="false" aria-label="Filter">${keyHint(filter ? "esc" : "/")}</label>
+        ${glyphButton("Search your library  ⇧⌘F", "search", "go library-search", { box: 30, glyph: 15 })}
+        <span class="as">${glyphButton("Grid", "layout-grid", "show-as grid", { box: 30, glyph: 15, on: as === "grid" })}${glyphButton("List", "list", "show-as list", { box: 30, glyph: 15, on: as === "list" })}</span>
+        <button class="sort" data-do="open-sort" data-name="Sort button">${sortNow()}${icon("chevron-down", 13)}</button>
+      </div>
     </div>
     ${tab === "playlists" ? playlists(filter, as) : cards(tab, filter, as)}`;
 }
