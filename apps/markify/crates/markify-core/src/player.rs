@@ -122,6 +122,27 @@ pub struct PlayerState {
     /// yet a name just chosen, if [`Command::RenameSpeaker`] left it for the
     /// speaker's next start. The local player: none.
     pub speaker_name: Option<SpeakerName>,
+    /// Another name for it that Spotify's device list doesn't have yet
+    pub rename: Option<Rename>,
+}
+
+/// Where a [`Command::RenameSpeaker`] stands
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rename {
+    /// The speaker is starting again to take the name
+    UnderWay(SpeakerName),
+    /// It takes the name the next time it starts
+    Waiting { name: SpeakerName, restart_now: RestartNow },
+}
+
+/// What starting this Mac's speaker again right now would do
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartNow {
+    /// It could cut off a song, playing here or about to
+    CutsOffASong,
+    CutsNothingOff,
+    /// It isn't running (no key, expired)
+    IsImpossible,
 }
 
 /// What's loaded, as Spotify names it
@@ -205,6 +226,7 @@ pub struct DeviceChoice {
     pub ours: bool,
 }
 
+#[derive(Clone, Debug)]
 pub enum Command {
     /// Play `tracks` from `index`, from the given context
     PlayContext { context_uri: Option<String>, tracks: Vec<Track>, index: usize },
@@ -258,9 +280,10 @@ pub enum Command {
     /// Call this Mac's speaker `name` in Spotify's device list. That starts
     /// the speaker again, so while a song may be playing on it, or on its way
     /// there, the name waits for its next start (at the latest when Markify
-    /// next opens), unless `even_if_playing`. What's pressed while it starts
-    /// again is lost (ISSUES.md). Only tells the speaker: keep the name with
-    /// [`crate::soloist::choose_speaker_name`]. The local player: nothing.
+    /// next opens), unless `even_if_playing`. The last song or device pressed
+    /// while it starts again waits for it. Only tells the speaker: keep the
+    /// name with
+    /// [`crate::soloist::KeptSpeakerName::choose`]. The local player: nothing.
     RenameSpeaker { name: SpeakerName, even_if_playing: bool },
     Shutdown,
 }

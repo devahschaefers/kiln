@@ -1,6 +1,6 @@
 //! The name this Mac's Markify has in Spotify's device list.
 //!
-//! The owner can choose one ([`choose_speaker_name`], kept in Markify's data
+//! The owner can choose one ([`KeptSpeakerName::choose`], kept in Markify's data
 //! folder). Until they do, it's made from the computer's name, so two Macs
 //! can be told apart ([`SpeakerName::for_computer`]):
 //!
@@ -74,24 +74,51 @@ impl fmt::Display for SpeakerName {
 /// This computer's speaker name: the owner's choice, else the one made from
 /// the computer's name
 pub fn speaker_name() -> SpeakerName {
-    chosen_in(&chosen_name_file()).unwrap_or_else(default_speaker_name)
+    KeptSpeakerName::of_this_computer().name()
 }
 
-/// The name without a choice of the owner's
-pub fn default_speaker_name() -> SpeakerName {
-    SpeakerName::for_computer(computer_name())
+/// Where the owner's choice of a name is kept, and the name without one
+#[derive(Clone, Debug)]
+pub struct KeptSpeakerName {
+    file: PathBuf,
+    default: SpeakerName,
 }
 
-/// Keep `typed` as the owner's choice, and return the name it comes to. A
-/// blank one, or the default typed out, goes back to the default, which
-/// follows the computer's name. A running Soloist keeps its name until
-/// [`crate::player::Command::RenameSpeaker`].
-pub fn choose_speaker_name(typed: &str) -> io::Result<SpeakerName> {
-    choose_in(&chosen_name_file(), typed, default_speaker_name())
-}
+impl KeptSpeakerName {
+    /// The one Soloist is started with ([`speaker_name`])
+    pub fn of_this_computer() -> KeptSpeakerName {
+        KeptSpeakerName::within(&crate::session::support_dir(), SpeakerName::for_computer(computer_name()))
+    }
 
-fn chosen_name_file() -> PathBuf {
-    crate::session::support_dir().join("speaker-name")
+    /// Kept in the folder `support`: tests and fixture runs, which leave the
+    /// owner's alone
+    pub fn within(support: &Path, default: SpeakerName) -> KeptSpeakerName {
+        KeptSpeakerName { file: support.join("speaker-name"), default }
+    }
+
+    /// The owner's choice, else the default
+    pub fn name(&self) -> SpeakerName {
+        chosen_in(&self.file).unwrap_or_else(|| self.default.clone())
+    }
+
+    /// The name without a choice of the owner's
+    pub fn default_name(&self) -> &SpeakerName {
+        &self.default
+    }
+
+    /// The name `typed` comes to: cleaned and cut ([`SpeakerName::new`]), or
+    /// the default if that leaves nothing
+    pub fn name_for(&self, typed: &str) -> SpeakerName {
+        SpeakerName::new(typed).unwrap_or_else(|| self.default.clone())
+    }
+
+    /// Keep `typed` as the owner's choice, and return the name it comes to.
+    /// A blank one, or the default typed out, goes back to the default, which
+    /// follows the computer's name. A running Soloist keeps its name until
+    /// [`crate::player::Command::RenameSpeaker`].
+    pub fn choose(&self, typed: &str) -> io::Result<SpeakerName> {
+        choose_in(&self.file, typed, self.default.clone())
+    }
 }
 
 fn chosen_in(file: &Path) -> Option<SpeakerName> {

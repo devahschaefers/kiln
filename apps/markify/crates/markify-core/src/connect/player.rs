@@ -31,7 +31,7 @@ use super::queue::{self, Edit, KeyedEdit};
 use super::volume::Sent;
 use super::{view, Connect, Snapshot, RESOLVE_NEXT};
 use crate::model::{Track, LIKED_SONGS};
-use crate::player::{Command, DeviceChoice, Input, Player, PlayerState};
+use crate::player::{Command, DeviceChoice, Input, Player, PlayerState, Rename, RestartNow};
 use crate::queue::Repeat;
 use crate::soloist::SpeakerName;
 use std::collections::HashMap;
@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 pub struct SpeakerState {
     /// What Spotify's device list calls it
     pub name: SpeakerName,
+    /// Another name, which it takes the next time it starts
+    pub next_name: Option<SpeakerName>,
     /// The id it gives itself, once known: the cluster lists it under
     /// this id (see [`own`])
     pub device_id: Option<String>,
@@ -53,6 +55,8 @@ pub struct SpeakerState {
     /// sign-in once, as it starts, so a restart may well fix it (it started
     /// while the network was down).
     pub signed_out: bool,
+    /// It says it's signed in
+    pub signed_in: bool,
     /// 0..=1
     pub volume: f32,
     /// It says it's the account's active device (Soloist's `is_active`);
@@ -69,6 +73,12 @@ pub struct SpeakerState {
 }
 
 impl SpeakerState {
+    /// Up, or starting; not stopped by what a restart can't fix (no key,
+    /// expired)
+    fn runs(&self) -> bool {
+        !(self.starting && self.problem.is_some())
+    }
+
     /// Nothing wrong that restarting it couldn't fix
     fn restartable(&self) -> bool {
         self.problem.is_none() || self.signed_out
@@ -175,6 +185,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             sent_liked: None,
             for_speaker: None,
             released: false,
+            rename_restart: None,
             _tx: tx,
         }
         .run(rx);
@@ -447,6 +458,8 @@ struct Worker {
     for_speaker: Option<PendingStart>,
     /// The held Resume is going out now: it doesn't wait again
     released: bool,
+    /// The speaker is starting again for another name
+    rename_restart: Option<RenameRestart>,
     _tx: Sender<Input>,
 }
 
@@ -512,6 +525,7 @@ impl Worker {
                 Ok(Input::Wake) => {
                     self.watch_liked();
                     self.watch_start();
+                    self.watch_rename_restart();
                     self.try_for_speaker();
                     self.try_waiting();
                     self.try_pending();
@@ -525,11 +539,13 @@ impl Worker {
                     let due = retried
                         || self.volume_caught_up()
                         || self.guess.as_ref().is_some_and(|g| Instant::now() >= g.until)
+                        || self.rename_restart.is_some()
                         || self.for_speaker.is_some()
                         || self.pending.is_some()
                         || self.waiting.is_some()
                         || !self.edits.is_empty();
                     if due {
+                        self.watch_rename_restart();
                         self.try_for_speaker();
                         self.try_waiting();
                         self.try_pending();
@@ -556,10 +572,12 @@ impl Worker {
 
     /// A toggle means what the bar showed when it was pressed: pause if it
     /// showed playing, else play. Decided now, so a press that waits for a
-    /// check keeps its meaning.
+    /// check keeps its meaning. While the speaker starts again for a name, it
+    /// takes back a start that waits.
     fn pressed(&self, c: Command) -> Command {
         match c {
             Command::Toggle if self.state.lock().unwrap_or_else(|e| e.into_inner()).playing => Command::Pause,
+            Command::Toggle if self.rename_restart.is_some() && self.start_waits() => Command::Pause,
             Command::Toggle => Command::Resume { otherwise: None },
             c => c,
         }
@@ -762,7 +780,13 @@ impl Worker {
             None if self.speaker.is_some() => s.volume = self.volume,
             None => {}
         }
-        s.speaker_name = self.speaker.as_ref().map(|speaker| speaker.state().name);
+        let speaker = self.speaker.as_ref().map(|speaker| speaker.state());
+        s.rename = match (&self.rename_restart, speaker.as_ref().and_then(|s| s.next_name.clone())) {
+            (Some(restart), _) => Some(Rename::UnderWay(restart.name.clone())),
+            (None, Some(name)) => Some(Rename::Waiting { name, restart_now: self.restart_now() }),
+            (None, None) => None,
+        };
+        s.speaker_name = speaker.map(|s| s.name);
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
         // say so once Markify gives up on it
@@ -778,7 +802,7 @@ impl Worker {
         s.answers_queue = true;
         let unsettled = self.edits.iter().map(|e| e.seq).chain(self.waiting.iter().flat_map(|w| w.commands.iter().filter_map(|c| c.seq))).filter(|&n| n > 0).min();
         s.queue_settled = unsettled.map_or(self.received, |n| n - 1);
-        if self.for_speaker.is_some() || self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command))) {
+        if self.start_waits() {
             s.loading = true;
         }
         if let Some(g) = &self.guess {
@@ -788,6 +812,7 @@ impl Worker {
                 (g.apply)(&mut s);
             }
         }
+        self.show_held_press(&mut s);
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         (self.on_change)();
     }
@@ -847,11 +872,18 @@ impl Worker {
     /// without the owner's say is worse than a name that waits.
     fn restart_may_cut_off_a_song(&self) -> bool {
         let Some(speaker) = &self.speaker else { return false };
-        let start_waits = self.for_speaker.is_some()
-            || self.pending.is_some()
-            || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
         let on_its_way = self.on_its_way_here.as_ref().is_some_and(|song| song.since.elapsed() < ARRIVES);
-        start_waits || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+        self.start_waits() || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+    }
+
+    fn restart_now(&self) -> RestartNow {
+        if !self.speaker.as_ref().is_some_and(|s| s.state().runs()) {
+            RestartNow::IsImpossible
+        } else if self.restart_may_cut_off_a_song() {
+            RestartNow::CutsOffASong
+        } else {
+            RestartNow::CutsNothingOff
+        }
     }
 
     fn send(&mut self, to: &str, c: Cc) {
@@ -1013,10 +1045,19 @@ impl Worker {
         }
     }
 
+    /// A start was pressed and hasn't gone out yet
+    fn start_waits(&self) -> bool {
+        self.for_speaker.is_some()
+            || self.pending.is_some()
+            || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)))
+            || self.rename_restart.as_ref().is_some_and(|r| r.holds_a_press())
+    }
+
     /// Drop the plays that wait (for the cluster, or for Markify's own
     /// device); true if there were any
     fn take_back_starts(&mut self) -> bool {
-        let waited = self.for_speaker.is_some() || self.pending.is_some() || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)));
+        let waited = self.start_waits();
+        self.drop_held_press();
         self.for_speaker = None;
         self.pending = None;
         if let Some(w) = self.waiting.as_mut() {
@@ -1045,10 +1086,14 @@ impl Worker {
         }
         let aim = self.aim(&command);
         let w = self.waiting.get_or_insert_with(|| Waiting { commands: Vec::new(), since: Instant::now() });
-        if is_start(&command) {
+        let starts = is_start(&command);
+        if starts {
             w.commands.retain(|c| !is_start(&c.command));
         }
         w.commands.push(Waited { command, aim, seq });
+        if starts {
+            self.drop_held_press();
+        }
     }
 
     /// What `command`'s rows point at in the panel as shown now
@@ -1177,6 +1222,14 @@ impl Worker {
             }
             return;
         }
+        let command = if self.rename_restart.is_some() {
+            match self.hold_for_rename(command, &snap) {
+                Some(command) => command,
+                None => return,
+            }
+        } else {
+            command
+        };
         // A pause while a check is out: the play waiting for it is taken
         // back too
         if matches!(command, Command::Pause) {
@@ -1286,9 +1339,13 @@ impl Worker {
                 }
             }
             Command::RenameSpeaker { name, even_if_playing } => {
-                let restart_now = even_if_playing || !self.restart_may_cut_off_a_song();
-                if let Some(speaker) = &mut self.speaker {
-                    speaker.rename(name, restart_now);
+                // While it starts again for another name, nothing plays on it
+                let restart_now = even_if_playing || self.rename_restart.is_some() || !self.restart_may_cut_off_a_song();
+                let Some(speaker) = &mut self.speaker else { return };
+                let before = speaker.state();
+                speaker.rename(name.clone(), restart_now);
+                if restart_now {
+                    self.rename_restart_began(name, before);
                 }
             }
             Command::Shuffle(on) => {
@@ -1366,6 +1423,7 @@ impl Worker {
                 self.pending = None;
                 self.for_speaker = None;
                 self.waiting = None;
+                self.rename_restart = None;
             }
             Command::Transfer(to) => {
                 self.error = None;
@@ -1739,6 +1797,9 @@ fn fill(t: &mut Track, known: &HashMap<String, Track>) {
         }
     }
 }
+
+mod rename_restart;
+use rename_restart::RenameRestart;
 
 #[cfg(test)]
 mod tests;

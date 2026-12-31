@@ -27,6 +27,8 @@ const WATCH: Duration = Duration::from_millis(250);
 pub struct SpeakerStatus {
     /// What Spotify's device list calls it
     pub name: SpeakerName,
+    /// The name it takes the next time it starts, if that's another one
+    pub next_name: Option<SpeakerName>,
     /// Soloist's Spotify Connect device id
     pub device_id: Option<String>,
     /// None until Soloist answers (signed out counts after the grace)
@@ -168,6 +170,7 @@ fn status_of(shared: &Shared) -> SpeakerStatus {
     let (problem, signed_out) = problem_of(shared.health_problem(), logged_in, login_failed, || crate::engine::paired_marker().exists(), &name);
     SpeakerStatus {
         name,
+        next_name: shared.supervisor.as_ref().and_then(|s| s.next_speaker_name()),
         device_id,
         logged_in,
         problem,
@@ -185,9 +188,11 @@ impl crate::connect::player::Speaker for Speaker {
         let s = self.status();
         crate::connect::player::SpeakerState {
             name: s.name,
+            next_name: s.next_name,
             device_id: s.device_id,
             problem: s.problem,
             signed_out: s.signed_out,
+            signed_in: s.logged_in == Some(true),
             volume: s.volume,
             active: s.active,
             // Not in the status: only a rename asks, so starting or pausing

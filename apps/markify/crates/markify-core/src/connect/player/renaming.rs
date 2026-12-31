@@ -1,7 +1,7 @@
 //! Another name for this Mac's speaker: it takes one only as it starts, so
 //! when is it started again?
 
-use super::super::fake::{FakeSpeaker, FakeSpotify, PHONE_ID, SOLOIST_ID, SPEAKER_NAME};
+use super::super::fake::{FakeSpeaker, FakeSpotify, Request, PHONE_ID, SOLOIST_ID, SPEAKER_NAME};
 use super::super::link::{Channel, Link};
 use super::super::tests::{album, resolver, song};
 use super::super::{link, Options};
@@ -257,4 +257,446 @@ fn may_play_here_when_it_cant_be_ruled_out() {
         assert!(!may_play_here(&unknown, &up(Some(false))));
         assert!(!may_play_here(&unknown, &down()));
     }
+}
+
+/// Soloist's id after a restart, if it isn't the one it had
+const NEW_ID: &str = "5010157000000000000000000000000000000002";
+const ALBUM: &str = "spotify:album:a";
+/// Longer than the player takes to look again
+const A_WHILE: Duration = Duration::from_millis(400);
+
+/// Each case on its own thread: they mostly wait
+fn side_by_side<C: Send>(cases: impl IntoIterator<Item = C>, check: impl Fn(C) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| check(case));
+        }
+    });
+}
+
+fn click(index: usize) -> Command {
+    Command::PlayContext { context_uri: Some(ALBUM.into()), tracks: album(6).iter().map(|uri| song(uri)).collect(), index }
+}
+
+fn last_played(index: usize) -> Command {
+    Command::PlayIn { context_uri: ALBUM.into(), track: Box::new(song(&album(6)[index])), liked_at: None }
+}
+
+impl Rig {
+    /// The rename's restart has begun, and lasts until `comes_up_as`
+    fn restarting(active: Option<(&str, bool)>) -> Rig {
+        let rig = Rig::new(active);
+        rig.begin_restart();
+        rig
+    }
+
+    fn begin_restart(&self) {
+        *self.speaker.comes_back.lock().unwrap() = None;
+        assert!(self.restarts_for("Den", true));
+        self.wait(|s| s.rename == Some(Rename::UnderWay(name("Den"))));
+    }
+
+    fn press(&self, command: Command) {
+        self.player.send(command);
+    }
+
+    /// Plays and transfers Spotify was sent: what, and to which device
+    fn sent(&self) -> Vec<(String, String)> {
+        let requests = self.fake.requests().into_iter();
+        requests
+            .filter_map(|r| match r {
+                Request::Command { to, body, .. } => Some((body["command"]["endpoint"].as_str().unwrap_or("").to_string(), to)),
+                Request::Transfer { to, .. } => Some(("transfer".into(), to)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn comes_back(&self, id: &str) {
+        self.speaker.comes_up_as(id);
+        self.wait(|s| s.rename.is_none() && s.speaker_name == Some(name("Den")));
+    }
+
+    /// Back, but Spotify's device list doesn't have it
+    fn up_but_unlisted(&self, id: &str) {
+        let mut speaker = self.speaker.state.lock().unwrap();
+        (speaker.name, speaker.next_name) = (name("Den"), None);
+        (speaker.starting, speaker.signed_in, speaker.holds, speaker.device_id) = (false, true, Some(None), Some(id.into()));
+    }
+
+    fn sends_nothing(&self, why: &str) {
+        std::thread::sleep(A_WHILE);
+        assert_eq!(self.sent(), [], "{why}");
+    }
+
+    fn plays_on(&self, id: &str, song: usize) {
+        let there = |s: &PlayerState| s.device.as_ref().is_some_and(|d| d.id == id) && self.fake.current().as_deref() == Some(album(6)[song].as_str());
+        self.wait(|s| !s.loading && s.playing && there(s));
+    }
+}
+
+/// Whatever starts a song here, whether Soloist keeps its id or not: it
+/// shows at once, nothing goes out until Soloist is back, and then it goes
+/// once, to the id Soloist says it has
+#[test]
+fn a_press_during_the_restart_goes_to_the_speaker_once_its_back() {
+    let otherwise = || Command::Resume { otherwise: Some(Box::new(last_played(4))) };
+    type Press<'a> = (&'a str, Option<(&'a str, bool)>, Command, usize);
+    let presses = || -> Vec<Press> {
+        vec![
+            ("a song, nothing active", None, click(3), 3),
+            ("a song, one paused here", Some((SOLOIST_ID, false)), click(3), 3),
+            ("a song, one cut off here", Some((SOLOIST_ID, true)), click(3), 3),
+            ("the last one played", None, last_played(4), 4),
+            ("play, one paused here", Some((SOLOIST_ID, false)), Command::Play, 0),
+            ("space, one paused here", Some((SOLOIST_ID, false)), Command::Toggle, 0),
+            ("space, nothing active", None, otherwise(), 4),
+            ("a queue row", Some((SOLOIST_ID, false)), Command::PlayQueued(1), 2),
+        ]
+    };
+    let cases = [SOLOIST_ID, NEW_ID].into_iter().flat_map(|id| presses().into_iter().map(move |press| (id, press)));
+    side_by_side(cases, |(id, (what, active, press, plays))| {
+        let rig = Rig::restarting(active);
+        rig.press(press);
+        let shown = rig.wait(|s| s.loading);
+        assert!(shown.playing, "{what}");
+        assert_eq!(shown.item.map(|i| i.uri), Some(album(6)[plays].clone()), "{what}");
+        rig.sends_nothing(what);
+        if id == NEW_ID && active.is_none() {
+            rig.fake.remove_device(SOLOIST_ID);
+        }
+        rig.comes_back(id);
+        rig.plays_on(id, plays);
+        std::thread::sleep(A_WHILE);
+        assert_eq!(rig.sent(), [("play".to_string(), id.to_string())], "{what}");
+    });
+}
+
+#[test]
+fn songs_queued_with_nothing_playing_start_once_its_back() {
+    let rig = Rig::restarting(None);
+    rig.press(Command::Place { tracks: vec![song("spotify:track:a5"), song("spotify:track:a6")], front: false });
+    rig.wait(|s| s.loading && s.upcoming.len() == 2);
+    rig.sends_nothing("it's restarting");
+    rig.comes_back(NEW_ID);
+    rig.wait(|s| s.playing && !s.loading);
+    assert_eq!(rig.sent(), [("play".to_string(), NEW_ID.to_string())]);
+    assert_eq!(rig.fake.current().as_deref(), Some("spotify:track:a5"));
+}
+
+#[test]
+fn a_move_to_this_mac_goes_to_the_speaker_once_its_back() {
+    for id in [SOLOIST_ID, NEW_ID] {
+        let rig = Rig::restarting(Some((PHONE_ID, true)));
+        rig.press(Command::Transfer(SOLOIST_ID.into()));
+        rig.wait(|s| s.loading);
+        rig.sends_nothing("it's restarting");
+        rig.comes_back(id);
+        rig.plays_on(id, 0);
+        assert_eq!(rig.sent(), [("transfer".to_string(), id.to_string())]);
+    }
+}
+
+/// Spotify may still list the speaker under its old id, with its session
+#[test]
+fn nothing_goes_to_the_id_it_had() {
+    let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+    rig.press(Command::Play);
+    rig.comes_back(NEW_ID);
+    rig.plays_on(NEW_ID, 0);
+    assert!(rig.sent().iter().all(|(_, to)| to == NEW_ID), "{:?}", rig.sent());
+}
+
+/// The speaker is up, but Spotify Connect doesn't have it yet
+#[test]
+fn a_held_press_waits_until_spotify_lists_the_speaker() {
+    let rig = Rig::restarting(None);
+    rig.fake.remove_device(SOLOIST_ID);
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    rig.up_but_unlisted(NEW_ID);
+    rig.sends_nothing("Spotify doesn't list it");
+    rig.fake.add_device(NEW_ID, "Den");
+    rig.wait(|s| s.playing && !s.loading);
+    assert_eq!(rig.sent(), [("play".to_string(), NEW_ID.to_string())]);
+}
+
+/// Someone plays something, or it moves, after the press: that counts
+#[test]
+fn a_held_press_is_dropped_once_something_else_is_started() {
+    type Change = fn(&Rig);
+    type Case = (&'static str, Option<(&'static str, bool)>, Command, Change);
+    let cases: [Case; 6] = [
+        ("the phone starts a song", None, click(3), |r| r.fake.play_on(PHONE_ID, ALBUM, 1, 0, true)),
+        ("the phone takes this Mac's over", Some((SOLOIST_ID, false)), Command::Play, |r| r.fake.play_on(PHONE_ID, ALBUM, 0, 0, true)),
+        ("the phone moves to another song", Some((PHONE_ID, true)), Command::Transfer(SOLOIST_ID.into()), |r| r.fake.play_on(PHONE_ID, ALBUM, 1, 0, true)),
+        ("the phone is paused", Some((PHONE_ID, true)), Command::Transfer(SOLOIST_ID.into()), |r| r.fake.play_on(PHONE_ID, ALBUM, 0, 0, false)),
+        ("the phone stops", Some((PHONE_ID, true)), Command::Transfer(SOLOIST_ID.into()), |r| r.fake.stop_everything()),
+        ("another song is loaded here from the phone", Some((SOLOIST_ID, false)), click(3), |r| r.fake.play_on(SOLOIST_ID, ALBUM, 5, 0, false)),
+    ];
+    let cases = cases.into_iter().flat_map(|case| [SOLOIST_ID, NEW_ID].map(|id| (id, case.clone())));
+    side_by_side(cases, |(id, (what, active, press, change))| {
+        let rig = Rig::restarting(active);
+        rig.press(press);
+        rig.wait(|s| s.loading);
+        change(&rig);
+        let shown = rig.wait(|s| !s.loading);
+        assert_eq!(shown.error, None, "{what}");
+        rig.comes_back(id);
+        rig.sends_nothing(what);
+    });
+}
+
+/// The phone starts a song on the new Soloist before Spotify shows it
+#[test]
+fn a_held_press_is_dropped_if_the_speaker_comes_back_with_a_song() {
+    let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    {
+        let mut speaker = rig.speaker.state.lock().unwrap();
+        speaker.name = name("Den");
+        speaker.next_name = None;
+        speaker.holds = Some(Some("spotify:track:a6".into()));
+    }
+    rig.wait(|s| !s.loading);
+    rig.comes_back(SOLOIST_ID);
+    rig.sends_nothing("the song there counts");
+}
+
+/// What the restart does to this Mac's own session isn't somebody's doing
+#[test]
+fn the_session_here_ending_drops_no_press() {
+    for id in [SOLOIST_ID, NEW_ID] {
+        let rig = Rig::restarting(Some((SOLOIST_ID, true)));
+        rig.press(click(3));
+        rig.wait(|s| s.loading);
+        rig.fake.stop_everything();
+        rig.fake.remove_device(SOLOIST_ID);
+        rig.sends_nothing("it's restarting");
+        assert!(rig.player.state().loading);
+        rig.comes_back(id);
+        rig.plays_on(id, 3);
+    }
+}
+
+#[test]
+fn the_latest_press_wins() {
+    let to_this_mac = || Command::Transfer(SOLOIST_ID.into());
+    let rig = Rig::restarting(None);
+    rig.press(click(3));
+    rig.press(click(5));
+    rig.comes_back(NEW_ID);
+    rig.plays_on(NEW_ID, 5);
+    assert_eq!(rig.sent().len(), 1);
+
+    let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+    rig.press(click(3));
+    rig.press(to_this_mac());
+    rig.comes_back(SOLOIST_ID);
+    rig.wait(|s| !s.loading);
+    std::thread::sleep(A_WHILE);
+    assert_eq!(rig.sent(), [("transfer".to_string(), SOLOIST_ID.to_string())]);
+
+    // A song clicked while the phone plays goes to the phone, at once
+    let rig = Rig::restarting(Some((PHONE_ID, true)));
+    rig.press(to_this_mac());
+    rig.press(click(3));
+    rig.plays_on(PHONE_ID, 3);
+    rig.comes_back(SOLOIST_ID);
+    std::thread::sleep(A_WHILE);
+    assert_eq!(rig.sent(), [("play".to_string(), PHONE_ID.to_string())]);
+}
+
+/// A click that already waited for the speaker to be listed when the rename
+/// began waits for the restart instead, and gives way to a later one
+#[test]
+fn a_press_from_before_the_restart_waits_too_and_gives_way() {
+    for later in [None, Some(5)] {
+        let rig = Rig::new(None);
+        rig.fake.remove_device(SOLOIST_ID);
+        rig.wait(|s| !s.devices.iter().any(|d| d.ours));
+        rig.press(click(3));
+        rig.wait(|s| s.loading);
+        rig.begin_restart();
+        if let Some(index) = later {
+            rig.press(click(index));
+        }
+        rig.sends_nothing("it's restarting");
+        rig.comes_back(NEW_ID);
+        rig.plays_on(NEW_ID, later.unwrap_or(3));
+        std::thread::sleep(A_WHILE);
+        assert_eq!(rig.sent().len(), 1);
+    }
+}
+
+/// Space or Pause takes the press back, and doesn't start the song from
+/// before
+#[test]
+fn space_and_pause_take_a_held_press_back() {
+    let sessions = [None, Some((SOLOIST_ID, false)), Some((SOLOIST_ID, true)), Some((PHONE_ID, false))];
+    let cases = [Command::Toggle, Command::Pause].into_iter().flat_map(|cancel| sessions.map(|active| (cancel.clone(), active)));
+    side_by_side(cases, |(cancel, active)| {
+        let rig = Rig::restarting(active);
+        let on_the_phone = active == Some((PHONE_ID, false));
+        rig.press(if on_the_phone { Command::Transfer(SOLOIST_ID.into()) } else { click(3) });
+        rig.wait(|s| s.loading);
+        rig.press(cancel.clone());
+        let shown = rig.wait(|s| !s.loading);
+        assert!(!shown.playing, "{cancel:?} {active:?}");
+        rig.comes_back(NEW_ID);
+        rig.sends_nothing("taken back");
+    });
+    // Space again after that: play, as the bar shows
+    let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+    for _ in 0..3 {
+        rig.press(Command::Toggle);
+    }
+    rig.comes_back(SOLOIST_ID);
+    rig.plays_on(SOLOIST_ID, 0);
+}
+
+#[test]
+fn signing_out_quitting_or_another_device_drops_a_held_press() {
+    let rig = Rig::restarting(None);
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    rig.press(Command::Stop);
+    rig.wait(|s| !s.loading);
+    rig.speaker.comes_up_as(SOLOIST_ID);
+    rig.sends_nothing("signed out");
+
+    let rig = Rig::restarting(None);
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    assert!(rig.player.shutdown(WAIT));
+    rig.speaker.comes_up_as(SOLOIST_ID);
+    rig.sends_nothing("quit");
+
+    let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+    rig.press(click(3));
+    rig.press(Command::Transfer(PHONE_ID.into()));
+    rig.wait(|s| !s.loading && s.device.as_ref().is_some_and(|d| d.id == PHONE_ID));
+    rig.comes_back(SOLOIST_ID);
+    std::thread::sleep(A_WHILE);
+    assert_eq!(rig.sent(), [("transfer".to_string(), PHONE_ID.to_string())]);
+}
+
+/// One limit from the rename on, whatever the wait is for and however often
+/// something is pressed; then it says so
+#[test]
+fn a_speaker_that_doesnt_come_back_in_time_is_an_error() {
+    // Down for good, or up but never listed by Spotify
+    for up in [false, true] {
+        let rig = Rig::restarting(None);
+        let since = Instant::now();
+        rig.fake.remove_device(SOLOIST_ID);
+        rig.press(click(3));
+        rig.wait(|s| s.loading);
+        std::thread::sleep(Duration::from_millis(1200));
+        if up {
+            rig.up_but_unlisted(NEW_ID);
+        }
+        rig.press(click(4));
+        let shown = rig.wait(|s| s.error.is_some());
+        assert!(since.elapsed() < Duration::from_millis(3300), "{:?}", since.elapsed());
+        assert_eq!(shown.error.as_deref(), Some("This Mac’s speaker hasn’t come back since it was renamed, so nothing played"));
+        assert!(!shown.loading && !shown.playing);
+        rig.speaker.comes_up_as(NEW_ID);
+        rig.sends_nothing("too late");
+    }
+}
+
+/// Signed out once it's back: that's what it says, without the wait
+#[test]
+fn a_speaker_that_comes_back_with_a_problem_says_so() {
+    let rig = Rig::restarting(None);
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    {
+        let mut speaker = rig.speaker.state.lock().unwrap();
+        (speaker.name, speaker.next_name, speaker.starting) = (name("Den"), None, false);
+        speaker.problem = Some("signed out".into());
+    }
+    let shown = rig.wait(|s| s.error.is_some());
+    assert_eq!((shown.error.as_deref(), shown.loading), (Some("signed out"), false));
+}
+
+/// A Soloist that has just started holds no song or queue to do these to
+#[test]
+fn what_needs_a_loaded_speaker_says_that_it_changed_nothing() {
+    let presses = [Command::Next, Command::Previous, Command::Seek(5), Command::Shuffle(true), Command::Repeat(Repeat::One), Command::ClearQueue, Command::PlayNext(vec![song("spotify:track:a6")])];
+    for press in presses {
+        let rig = Rig::restarting(Some((SOLOIST_ID, false)));
+        rig.press(press.clone());
+        let shown = rig.wait(|s| s.error.is_some());
+        assert_eq!(shown.error.as_deref(), Some("This Mac’s speaker is restarting, so nothing changed"), "{press:?}");
+        rig.comes_back(SOLOIST_ID);
+        rig.sends_nothing("said so");
+    }
+    // On the phone they go through
+    let rig = Rig::restarting(Some((PHONE_ID, true)));
+    rig.press(Command::Next);
+    rig.wait(|s| s.item.as_ref().is_some_and(|i| i.uri == "spotify:track:a2"));
+    assert_eq!(rig.sent(), [("skip_next".to_string(), PHONE_ID.to_string())]);
+}
+
+/// Another name while it restarts: it starts again for that one, and the
+/// press waits on
+#[test]
+fn renamed_twice_the_press_still_goes() {
+    let rig = Rig::restarting(None);
+    rig.press(click(3));
+    rig.wait(|s| s.loading);
+    assert!(rig.restarts_for("Attic", false), "nothing plays there to be cut off");
+    rig.wait(|s| s.rename == Some(Rename::UnderWay(name("Attic"))) && s.loading);
+    rig.speaker.comes_up_as(NEW_ID);
+    rig.plays_on(NEW_ID, 3);
+    assert_eq!(rig.player.state().speaker_name, Some(name("Attic")));
+    assert_eq!(rig.sent().len(), 1);
+}
+
+/// Not a rename's restart (the speaker is starting, as when the app opens):
+/// a click goes out as it always has
+#[test]
+fn any_other_restart_holds_nothing() {
+    let rig = Rig::new(Some((SOLOIST_ID, false)));
+    {
+        let mut speaker = rig.speaker.state.lock().unwrap();
+        (speaker.starting, speaker.signed_in) = (true, false);
+    }
+    rig.press(click(3));
+    rig.plays_on(SOLOIST_ID, 3);
+    assert_eq!(rig.sent(), [("play".to_string(), SOLOIST_ID.to_string())]);
+    assert_eq!(rig.player.state().rename, None);
+}
+
+/// No key, or an expired build: no speaker to restart, and none is waited for
+#[test]
+fn a_speaker_that_isnt_running_takes_the_name_when_it_starts() {
+    let rig = Rig::new(None);
+    *rig.speaker.comes_back.lock().unwrap() = None;
+    {
+        let mut speaker = rig.speaker.state.lock().unwrap();
+        (speaker.starting, speaker.problem) = (true, Some("expired".into()));
+        speaker.next_name = Some(name("Den"));
+    }
+    rig.press(Command::RenameSpeaker { name: name("Den"), even_if_playing: true });
+    rig.wait(|s| s.rename == Some(Rename::Waiting { name: name("Den"), restart_now: RestartNow::IsImpossible }));
+    std::thread::sleep(A_WHILE);
+    assert!(matches!(rig.player.state().rename, Some(Rename::Waiting { .. })));
+}
+
+/// A name that waits says so, and whether a song is what it waits for
+#[test]
+fn a_waiting_name_shows_until_the_speaker_has_it() {
+    let rig = Rig::new(Some((SOLOIST_ID, true)));
+    assert!(!rig.restarts_for("Den", false));
+    rig.wait(|s| s.rename == Some(Rename::Waiting { name: name("Den"), restart_now: RestartNow::CutsOffASong }));
+    rig.press(Command::Pause);
+    rig.wait(|s| s.rename == Some(Rename::Waiting { name: name("Den"), restart_now: RestartNow::CutsNothingOff }));
+    // Back to the name it has: nothing waits any more
+    assert!(rig.restarts_for(SPEAKER_NAME, false));
+    rig.wait(|s| s.rename.is_none());
+    assert_eq!(rig.player.state().speaker_name, Some(name(SPEAKER_NAME)));
 }

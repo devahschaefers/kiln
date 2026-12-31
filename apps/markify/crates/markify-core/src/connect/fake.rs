@@ -831,11 +831,12 @@ pub fn speaker(device_id: &str, volume: f32) -> super::player::MakeSpeaker {
 pub struct FakeSpeaker {
     pub state: Arc<Mutex<super::player::SpeakerState>>,
     /// The fake account, and this speaker's id in its cluster
-    tied: Option<(FakeSpotify, String)>,
+    tied: Option<(FakeSpotify, Arc<Mutex<String>>)>,
     /// Times the player asked for a restart
     pub restarts: Arc<std::sync::atomic::AtomicUsize>,
     /// A restart registers it in the fake's cluster again after this long
-    /// (as Soloist does); None: it stays out
+    /// (as Soloist does); None: it stays out, one for a name until
+    /// [`FakeSpeaker::comes_up_as`]
     pub comes_back: Arc<Mutex<Option<std::time::Duration>>>,
     /// The names it was given, and whether to restart for them at once
     pub renames: Arc<Mutex<Vec<(SpeakerName, bool)>>>,
@@ -849,10 +850,10 @@ impl FakeSpeaker {
     /// Soloist on `fake`, listed there as `cluster_id`, saying its own id
     /// is `reported_id` (as its ready line has it)
     pub fn on(fake: &FakeSpotify, cluster_id: &str, reported_id: &str) -> FakeSpeaker {
-        let state = super::player::SpeakerState { name: speaker_name(), device_id: Some(reported_id.into()), volume: 0.5, ..Default::default() };
+        let state = super::player::SpeakerState { name: speaker_name(), device_id: Some(reported_id.into()), signed_in: true, volume: 0.5, ..Default::default() };
         FakeSpeaker {
             state: Arc::new(Mutex::new(state)),
-            tied: Some((fake.clone(), cluster_id.to_string())),
+            tied: Some((fake.clone(), Arc::new(Mutex::new(cluster_id.to_string())))),
             restarts: Default::default(),
             comes_back: Default::default(),
             renames: Default::default(),
@@ -868,6 +869,18 @@ impl FakeSpeaker {
         *self.comes_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(after);
     }
 
+    /// The Soloist that was restarted for a name is up, says it's `id` and
+    /// holds nothing, and Spotify lists it
+    pub fn comes_up_as(&self, id: &str) {
+        let (fake, own_id) = self.tied.as_ref().expect("a speaker on a fake account");
+        *own_id.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.name = s.next_name.take().unwrap_or(s.name.clone());
+        fake.remove_device(id);
+        fake.add_device(id, s.name.as_str());
+        (s.starting, s.signed_in, s.holds, s.device_id) = (false, true, Some(None), Some(id.to_string()));
+    }
+
     pub fn make(&self) -> super::player::MakeSpeaker {
         let sp = self.clone();
         Box::new(move |_changed| Box::new(sp) as Box<dyn super::player::Speaker>)
@@ -878,7 +891,7 @@ impl super::player::Speaker for FakeSpeaker {
     fn state(&self) -> super::player::SpeakerState {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((fake, id)) = &self.tied {
-            s.active = Some(fake.active().as_deref() == Some(id.as_str()));
+            s.active = Some(fake.active().as_deref() == Some(id.lock().unwrap_or_else(|e| e.into_inner()).as_str()));
         }
         s
     }
@@ -887,9 +900,21 @@ impl super::player::Speaker for FakeSpeaker {
     }
     fn rename(&mut self, name: SpeakerName, restart_now: bool) {
         self.renames.lock().unwrap_or_else(|e| e.into_inner()).push((name.clone(), restart_now));
-        if restart_now {
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).name = name;
-            self.restart();
+        {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.next_name = (name != s.name).then_some(name);
+            if !restart_now || s.next_name.is_none() {
+                return;
+            }
+            (s.starting, s.signed_in, s.holds, s.device_id) = (true, false, None, None);
+        }
+        let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(after), Some((_, id))) = (after, &self.tied) {
+            let (speaker, id) = (self.clone(), id.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                speaker.comes_up_as(&id);
+            });
         }
     }
     fn restart(&mut self) -> bool {
@@ -904,6 +929,7 @@ impl super::player::Speaker for FakeSpeaker {
         }
         let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(after), Some((fake, id))) = (after, self.tied.clone()) {
+            let id = id.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let name = super::player::Speaker::state(self).name;
             std::thread::spawn(move || {
                 std::thread::sleep(after);

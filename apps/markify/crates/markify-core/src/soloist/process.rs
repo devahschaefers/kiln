@@ -468,6 +468,12 @@ impl Supervisor {
         self.inner().lock().speaker_name.clone()
     }
 
+    /// The name it takes at its next start, if that's another one
+    pub fn next_speaker_name(&self) -> Option<SpeakerName> {
+        let s = self.inner().lock();
+        (s.next_speaker_name != s.speaker_name).then(|| s.next_speaker_name.clone())
+    }
+
     /// Give Soloist another name. It takes one only as it starts, so
     /// `restart_now` starts it again (on the same data folder, which holds
     /// its device id and its sign-in); else the name comes with its next
@@ -1467,10 +1473,12 @@ while true; do sleep 0.1; done"#;
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(running_as(&sup, "Markify Test"), (first, first_id.clone()), "the same name, and one for later: left running");
         assert_eq!(starts(), 1);
+        assert_eq!(sup.next_speaker_name(), Some(name("Sam’s den = 2")));
 
         // Restarted for another reason: it comes back with the new name
         assert!(sup.restart());
         let (second, second_id) = running_as(&sup, "Sam’s den = 2");
+        assert_eq!(sup.next_speaker_name(), None, "it has it");
         assert!(second != first && second_id != first_id, "the id is read afresh");
         sup.rename(name("Den"), true);
         let (third, _) = running_as(&sup, "Den");

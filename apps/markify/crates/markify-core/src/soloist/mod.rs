@@ -36,7 +36,7 @@ pub mod tracker;
 #[cfg(test)]
 mod tests;
 
-pub use speaker_name::{choose_speaker_name, default_speaker_name, speaker_name, SpeakerName};
+pub use speaker_name::{speaker_name, KeptSpeakerName, SpeakerName};
 use std::path::PathBuf;
 
 /// Where to get Soloist (never shipped with Markify)
