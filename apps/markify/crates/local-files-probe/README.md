@@ -37,44 +37,50 @@ types a word.
 - Spotify's desktop app, signed in to your Premium account.
 - One MP3 with title, artist and album tags, 44.1 kHz stereo. librespot's player takes nothing
   else, and it doesn't index `.m4a`.
-- That file's folder turned on in Spotify (Settings, Your Library, Show Local Files), and the song
+- That file's folder turned on in Spotify (Settings, Show Local Files), and the song
   in an **ordinary playlist** of yours.
 - A browser on the same Mac, for the sign-in.
-- The `local-files-probe` binary (Apple silicon). No Rust, Soloist or installed Markify.
+- The `local-files-probe` binary (Apple silicon). The probe doesn't use Markify's sign-in or
+  Soloist, so neither has to be ready.
 
-One Mac does it all: Spotify and the probe can run side by side. To compare with Markify's own
-row, have Markify open somewhere on the same account.
+One Mac does it all: Spotify's app is the controller, and the probe runs beside it in Terminal. To
+compare with Markify's own row, have Markify open on the same account.
 
 ### Steps
 
-```bash
-./local-files-probe files ~/Music/test     # is the file listed, with no "can't be played"?
-./local-files-probe sign-in                # once, in the browser
-```
-
-**Run 1, the control.** Play the local song in Spotify **from the playlist**, and leave it playing.
+In Terminal, on the Mac itself (not over ssh: the sign-in comes back to this Mac's browser):
 
 ```bash
-./local-files-probe listen --control
+cd ~/Dev/.kiln-target/markify/debug
+./local-files-probe files <music folder>   # drag the folder in for its path
+./local-files-probe sign-in                # type: sign in
 ```
 
-When it says "registered", open Spotify's device list and look at **Probe: control**. Don't choose
-it. Type `q`, then answer how the row looked.
+`files` should list your song with no "can't be played". If it doesn't, runs 1 and 2 still show
+whether Spotify offers and sends it, only not whether it plays.
 
-**Run 2, local files.** With the song still playing from the playlist:
+**Run 1, the control.**
 
-```bash
-./local-files-probe listen --music ~/Music/test
-```
+1. In Spotify, open the ordinary playlist, double-click the local song, and leave it playing. Turn
+   on repeat for the song if it's short.
+2. `./local-files-probe listen --control`, then type `register`.
+3. When it says "registered", click Spotify's **Connect to a device** button (bottom right). Look
+   at **Probe: control**, and at **Markify** if it's there. Don't choose either.
+4. Back in Terminal, type `q` and Return, then `s`, `g` or `n` for how the row looked.
 
-Look at **Probe: local files**. If you can choose it, do. Spotify goes quiet, because the probe
-makes no sound. Look for a `HANDOFF` line, then pause, resume and seek in Spotify. Choose your Mac
-again, type `q`, and answer.
+**Run 2, local files.** The song still plays from the playlist.
 
-**Run 3, the other road.** The same as run 2, with the song started from Spotify's **Local Files**
-list instead of the playlist.
+1. `./local-files-probe listen --music <music folder>`, then type `register`.
+2. Open the device list and look at **Probe: local files**. If you can, choose it. The music goes
+   quiet, because the probe makes no sound.
+3. In Terminal, look for a `HANDOFF` line. In Spotify, pause, resume and seek once each.
+4. In Spotify's device list, choose **This computer** to take the music back.
+5. Type `q` and Return, and answer.
 
-Anything you type during a run goes into the log as your note.
+**Run 3, only if run 2 worked.** Run 2 again, with the song started from Spotify's **Local Files**
+list.
+
+Anything else you type during a run goes into the log as your note.
 
 ### Reading the result
 

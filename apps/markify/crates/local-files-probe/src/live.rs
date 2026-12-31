@@ -267,8 +267,7 @@ async fn run(
     let mut registered = false;
 
     let ended: Result<()> = loop {
-        // Set by whatever changes what Spotify should know
-        let mut publish = false;
+        let mut news = News::Nothing;
         tokio::select! {
             id = connection_ids.next() => match id {
                 Some(Ok(id)) => {
@@ -296,11 +295,8 @@ async fn run(
                     // servers made after it counts
                     if taken && receiver.active_since_ms().is_some_and(|since| cluster.changed_timestamp_ms > since) {
                         log.note("another device took playback back");
-                        receiver.stop();
                         if let Some(p) = &player { p.stop() }
-                        if let Err(e) = session.spclient().put_connect_state_inactive(false).await {
-                            log.note(format!("saying so failed: {e}"));
-                        }
+                        news = News::Stopped;
                     }
                 },
                 Some(Err(e)) => log.note(format!("a cluster update couldn't be read: {e}")),
@@ -332,7 +328,7 @@ async fn run(
                     }
                     log.note(format!("{} -> {}", outcome.account, if outcome.accepted { "accepted" } else { "refused" }));
                     let _ = reply.send(if outcome.accepted { Reply::Success } else { Reply::Failure });
-                    publish = outcome.accepted;
+                    if outcome.accepted { news = News::StateChanged }
                 }
                 None => break Err(anyhow!("the push channel closed")),
             },
@@ -340,13 +336,12 @@ async fn run(
                 Some(PlayerEvent::Playing { position_ms, .. }) => log.note(format!("decoding silently from {position_ms} ms")),
                 Some(PlayerEvent::EndOfTrack { .. }) => {
                     log.note("the file played to its end");
-                    receiver.stop();
-                    publish = true;
+                    news = News::Stopped;
                 }
                 Some(PlayerEvent::Unavailable { .. }) => {
                     log.note("librespot's player couldn't open the file");
-                    receiver.stop();
-                    publish = true;
+                    findings.file_found = false;
+                    news = News::Stopped;
                 }
                 Some(_) => {}
                 None => player_events = None,
@@ -368,11 +363,19 @@ async fn run(
                 if let Some(p) = &player { findings.decoded_seconds = p.decoded_seconds() }
             }
         }
-        if publish {
-            let request = receiver.put_state(pb::PutStateReason::PLAYER_STATE_CHANGED, now_ms());
-            if let Err(e) = session.spclient().put_connect_state_request(&request).await {
-                log.note(format!("Spotify refused the player state: {e}"));
+        let told = match news {
+            News::Nothing => Ok(()),
+            News::StateChanged => {
+                let request = receiver.put_state(pb::PutStateReason::PLAYER_STATE_CHANGED, now_ms());
+                session.spclient().put_connect_state_request(&request).await.map(drop)
             }
+            News::Stopped => {
+                receiver.stop();
+                session.spclient().put_connect_state_inactive(false).await.map(drop)
+            }
+        };
+        if let Err(e) = told {
+            log.note(format!("Spotify didn't take the player state: {e}"));
         }
     };
 
@@ -391,6 +394,14 @@ async fn run(
     }
     session.shutdown();
     ended
+}
+
+/// What Spotify has to be told after an event
+enum News {
+    Nothing,
+    StateChanged,
+    /// Nothing plays here any more
+    Stopped,
 }
 
 /// Logs the cluster's facts when they change, and keeps what they settle

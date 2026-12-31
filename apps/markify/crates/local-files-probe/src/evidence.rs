@@ -72,7 +72,11 @@ impl Findings {
             None => "Spotify never listed the probe, so this run says nothing about local files".into(),
         });
         if !self.local_song_was_playing_elsewhere {
-            lines.push("No local song was seen playing on another device: a selectable row in this run proves nothing".into());
+            lines.push(
+                "Spotify never reported a local song on another device. If you had one playing, Spotify hides it from other devices; \
+                 if not, a selectable row proves nothing"
+                    .into(),
+            );
         }
         lines.push(match self.row {
             RowSeen::Selectable => "You saw the row selectable".into(),

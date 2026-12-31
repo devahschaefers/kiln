@@ -307,5 +307,5 @@ fn an_empty_run_settles_nothing() {
     assert!(text.contains("OPEN: whether the row was selectable"));
     assert!(text.contains("OPEN: no local song from an ordinary playlist arrived"));
     let seen = Findings { listed_types: Some(vec![LOCAL_FILES.into()]), row: RowSeen::Selectable, ..Default::default() };
-    assert!(seen.summary(Variant::TakesLocalFiles).join("\n").contains("a selectable row in this run proves nothing"));
+    assert!(seen.summary(Variant::TakesLocalFiles).join("\n").contains("a selectable row proves nothing"));
 }

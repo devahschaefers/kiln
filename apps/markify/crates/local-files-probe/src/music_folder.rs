@@ -115,7 +115,7 @@ impl MusicFolder {
         }
 
         let artist = wanted.artist_names();
-        let seconds = u64::from(wanted.duration_ms) / 1000;
+        let seconds = wanted.duration_ms / 1000;
         let fits: Vec<&MusicFile> = self
             .files
             .iter()
