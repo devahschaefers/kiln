@@ -50,11 +50,6 @@ def checked(sent, idea, editions):
         files[name] = edition
         return name
 
-    shown = sent.get("shown")
-    expect(isinstance(shown, dict) and len(shown) <= 26)
-    for version, edition in sorted(shown.items()):
-        files_of(version, edition)
-
     screens, frozen, notes = [], [], []
     points = [0]
     for screen in some(sent.get("screens"), MOST_SCREENS):
@@ -89,6 +84,11 @@ def checked(sent, idea, editions):
                     "elements": [element(e) for e in some(note.get("elements"), 40)],
                 }
             )
+    # Those not drawn on too, for they were on screen beside the others
+    shown = sent.get("shown")
+    expect(isinstance(shown, dict) and len(shown) <= 26 and (picked is None or picked in shown))
+    shown = {version: files_of(version, edition) for version, edition in sorted(shown.items())}
+
     for reply in some(sent.get("replies"), MOST_NOTES):
         expect(isinstance(reply, dict))
         to = reply.get("to")
@@ -102,6 +102,7 @@ def checked(sent, idea, editions):
     feedback = {
         "sendId": send_id,
         "picked": picked,
+        "pickedFiles": shown.get(picked),
         "files": files,
         "screens": screens,
         "notes": notes,
@@ -182,7 +183,7 @@ def in_words(idea, number, read=read_json):
         lines += [
             "",
             "PICKED: version %s. This is the one the owner wants." % version,
-            "  Its files as they were when it was picked: %s" % (folder / "files" / version),
+            "  Its files as they were when it was picked: %s" % (folder / "files" / feedback["pickedFiles"]),
         ]
     for index, screen in enumerate(feedback["screens"], 1):
         lines += ["", *_screen_in_words(idea, folder, screen, pictures, index)]

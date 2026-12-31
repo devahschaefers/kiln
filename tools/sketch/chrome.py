@@ -229,7 +229,7 @@ class Tab:
         until = time.monotonic() + timeout
         while True:
             try:
-                value = self.run(condition)
+                value = self.run("Boolean(%s)" % condition)
             except ChromeProblem as problem:
                 # Between two pages there is nothing to ask
                 value = None

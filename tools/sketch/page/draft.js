@@ -9,6 +9,7 @@ export class Draft {
   #database = null
   #channel
   #saving = Promise.resolve()
+  #loading = Promise.resolve()
   #undone = []
   #done = []
   #html = new Set() // screens whose HTML is stored
@@ -36,7 +37,13 @@ export class Draft {
     return this.#done.length > 0
   }
 
-  async load() {
+  /** Reads what is stored, one time after another. */
+  load() {
+    this.#loading = this.#loading.catch(() => {}).then(() => this.#read())
+    return this.#loading
+  }
+
+  async #read() {
     await this.#saving
     const stored = await this.#store('drafts', 'readonly', (drafts) => drafts.get(this.name))
     const known = new Map(this.screens.map((screen) => [screen.id, screen]))

@@ -345,7 +345,7 @@ class LookBack {
       this.live.setSize(screen)
       this.ready = this.#showScreen(screen)
     } else {
-      this.live.show(round.files[this.version])
+      this.live.show(round.files[round.pickedFiles])
     }
   }
 

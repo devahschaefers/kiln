@@ -246,7 +246,7 @@ body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(
   #open-notes, #stop-looking { padding: 0 9px }
 
   /* 16px, or an iPhone zooms in on the field */
-  #editor { left: 8px !important; right: 8px; width: auto; bottom: var(--keyboard, 8px); top: auto !important }
+  #editor { left: 8px !important; right: 8px; width: auto; bottom: max(var(--keyboard, 0px), 62px + env(safe-area-inset-bottom)); top: auto !important }
   #editor textarea, .reply { font-size: 16px }
   #editor textarea { height: 38px; padding: 9px 8px }
   #editor button { width: 38px }

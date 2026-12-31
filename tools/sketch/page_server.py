@@ -158,6 +158,7 @@ class ShownIdea:
             "number": number,
             "sentAt": sent["sentAt"],
             "picked": sent["picked"],
+            "pickedFiles": sent["pickedFiles"],
             "files": sent["files"],
             "screens": sent["screens"],
             "picturesFinished": (folder / "pictures.json").exists(),

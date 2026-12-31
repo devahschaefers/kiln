@@ -12,6 +12,7 @@ export class FrozenScreen {
   #notes = []
   #selected = null
   #stroke = null // the mark under the pen right now
+  #hasMoved = false
   #penLifted = 0
   #scale = 1
   #afterTouch = null
@@ -112,22 +113,21 @@ export class FrozenScreen {
 
   #press(event) {
     if (!event.isPrimary || event.button !== 0) return
-    const tapped = event.target.closest('.badge')?.parentElement
-    if (tapped) {
-      const note = this.#notes[Number(tapped.dataset.note)]
-      this.#finish(event, () => this.onSelect(note, this))
-      return
-    }
+    const badge = event.target.closest('.badge')?.parentElement
+    const tapped = badge ? this.#notes[Number(badge.dataset.note)] : null
     if (!this.pen) {
-      this.onSelect(null, this)
+      this.#finish(event, () => this.onSelect(tapped, this))
       return
     }
     event.preventDefault()
     this.svg.setPointerCapture(event.pointerId)
     const [x, y] = this.#point(event)
+    this.#hasMoved = false
     const kind = this.pen.kind()
     const note = { kind, text: '', elements: [], shape: startOf(kind, x, y) }
-    this.#stroke = { note, from: [x, y], joins: kind === 'pen' ? this.#drawingGoingOn(x, y) : null }
+    this.#stroke = {
+      note, tapped, from: [x, y], joins: kind === 'pen' ? this.#drawingGoingOn(x, y) : null,
+    }
     this.onSelect(null, this)
     this.#redraw()
   }
@@ -147,6 +147,8 @@ export class FrozenScreen {
   #move(event) {
     if (!this.#stroke || !event.isPrimary) return
     const { note, from } = this.#stroke
+    const [x, y] = this.#point(event)
+    this.#hasMoved ||= Math.hypot(x - from[0], y - from[1]) * this.#scale > 5
     const steps = event.getCoalescedEvents?.() ?? []
     for (const step of steps.length ? steps : [event]) {
       extend(note, from, this.#point(step), 1.5 / this.#scale)
@@ -157,8 +159,14 @@ export class FrozenScreen {
   #lift(event) {
     if (!this.#stroke || !event.isPrimary) return
     this.#move(event)
-    const { note, joins } = this.#stroke
+    const { note, tapped, joins } = this.#stroke
     this.#stroke = null
+    // One can also draw from a number on, as one does all the time in handwriting
+    if (tapped && !this.#hasMoved) {
+      this.#redraw()
+      this.#finish(event, () => this.onSelect(tapped, this))
+      return
+    }
     if (note.kind === 'pen') this.#penLifted = performance.now()
     if (isTooSmall(note, 8 / this.#scale)) {
       this.#redraw()

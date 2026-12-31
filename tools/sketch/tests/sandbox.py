@@ -22,7 +22,7 @@ CHROME = chrome.find_chrome()  # looked for before HOME is another
 
 def free_ports():
     """The first of some ports nobody uses, far from the tool's own."""
-    for first in range(20000 + os.getpid() % 250 * 40, 32000, 40):
+    for first in range(12000 + os.getpid() % 500 * 40, 32000, 40):
         with socket.socket() as trial:
             if trial.connect_ex(("127.0.0.1", first)) != 0:
                 return first
