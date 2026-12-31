@@ -39,6 +39,9 @@ export class FrozenScreen {
     this.svg.addEventListener('pointermove', (event) => this.#move(event))
     this.svg.addEventListener('pointerup', (event) => this.#lift(event))
     this.svg.addEventListener('pointercancel', () => this.#cancel())
+    // Chrome gives a touch to the nearest element that listens for the mouse: without this, one that
+    // starts just below the top bar would go to the bar
+    this.svg.addEventListener('mousedown', () => {})
     // Without this an iPhone zooms, scrolls or selects while one draws
     this.svg.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false })
     this.svg.addEventListener('touchend', () => {
@@ -90,7 +93,7 @@ export class FrozenScreen {
   }
 
   #redraw() {
-    const { width, height } = this.screen
+    const { width, height, dark } = this.screen
     let notes = this.#notes
     if (this.#stroke) {
       const { joins, note } = this.#stroke
@@ -99,7 +102,7 @@ export class FrozenScreen {
         : [...notes, note]
     }
     const selected = this.#stroke ? null : this.#selected
-    drawNotes(this.svg, notes, { width, height, scale: this.#scale, selected })
+    drawNotes(this.svg, notes, { width, height, dark, scale: this.#scale, selected })
   }
 
   #point(event) {

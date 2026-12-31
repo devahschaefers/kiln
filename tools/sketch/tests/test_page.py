@@ -49,7 +49,7 @@ class RoundTest(PageTest):
         box = visitor.run("(() => { const { x, y, width, height } = document.querySelector('.drawing')"
                           ".getBoundingClientRect(); return { x, y, width, height } })()")
         visitor.run("document.querySelector('.window').style.borderRadius = 0")
-        on_screen = visitor.picture(box, scale=2)  # as the picture is, at this width
+        on_screen = visitor.picture(box)
 
         started = time.monotonic()
         visitor.press("#send")
@@ -64,7 +64,9 @@ class RoundTest(PageTest):
             drawn = file.read()
         visitor.keep("6-on-screen", on_screen)
         visitor.keep("7-picture-for-the-agent", drawn)
-        self.assert_same_picture(visitor, on_screen, drawn)
+        difference = self.difference(visitor, on_screen, drawn)
+        print("from the screen to the agent's picture %.3f %% differs" % (100 * difference))
+        self.assertLess(difference, 0.0005)
 
         # Back in use, clean, and the notes know where they are
         visitor.wait_for("document.body.dataset.doing == 'using' && !document.querySelector('.frozen')")
@@ -96,8 +98,10 @@ class RoundTest(PageTest):
         visitor.key("Escape")
         visitor.wait_for("!document.getElementById('look-back')")
 
-    def assert_same_picture(self, visitor, one, other):
-        difference = visitor.run("""(async () => {
+    @staticmethod
+    def difference(visitor, one, other):
+        """The part of two pictures that clearly differs, from 0 to 1."""
+        return visitor.run("""(async () => {
           const [one, other] = await Promise.all(%s.map(async (data) => {
             const image = new Image()
             image.src = 'data:image/png;base64,' + data
@@ -114,8 +118,6 @@ class RoundTest(PageTest):
           one.data.forEach((value, at) => { if (Math.abs(value - other.data[at]) > 40) differ++ })
           return differ / one.data.length
         })()""" % json.dumps([b64encode(picture).decode() for picture in (one, other)]))
-        print("from the screen to the agent's picture %.3f %% of the pixels differ" % (100 * difference))
-        self.assertLess(difference, 0.0005)
 
     def test_with_a_finger(self):
         self.sketch("add-version", "post", "--idea", "bigger", "--title", "Roomier")
@@ -131,8 +133,11 @@ class RoundTest(PageTest):
         visitor.press("#menu button")
         visitor.wait_for("%s.contentWindow.location.hash == '#/inbox'" % visitor.frame("B"))
 
+        visitor.in_sketch("sketch.document.querySelector('.letters').scrollTop = 200", "B")
+        started = time.monotonic()
         visitor.press("[data-mode=mark-up]")
         visitor.wait_for(visitor.frame("B", "frozen"))
+        self.assertLess(time.monotonic() - started, 1)
         visitor.press("[data-tool=circle]")
         visitor.draw((60, 200), (200, 260), (330, 300))
         self.assertEqual(visitor.run("scrollY + visualViewport.offsetTop + visualViewport.scale"), 1)
@@ -153,6 +158,11 @@ class RoundTest(PageTest):
         for part in ("Version B", "window 390×", "touch screen", "More air between these", '"Letter row"'):
             self.assertIn(part, words)
         self.assertIn("/pictures/1.png", words)
+        visitor.press(".row")
+        visitor.wait_for("document.querySelector('#look-back .frozen:not(.arriving)')")
+        self.assertEqual(visitor.run("document.querySelector('#look-back .frozen').contentDocument"
+                                     ".querySelector('.letters').scrollTop"), 200)
+        visitor.shot("phone-6-before")
 
     def test_dark(self):
         visitor = self.visit(1280, 800, dark=True)
@@ -163,6 +173,76 @@ class RoundTest(PageTest):
         visitor.shot("dark")
         visitor.key("Enter", modifiers=4)
         self.assertIn("dark", self.wait_for_feedback())
+
+
+class FreezeTest(PageTest):
+    def test_what_html_alone_doesnt_say(self):
+        """What is typed, checked, drawn, open on top, or styled by a script is on the frozen screen
+        and in the picture, and nothing in it runs."""
+        (self.version / "index.html").write_text("""<!doctype html><title>x</title>
+          <style>body { margin: 0; height: 100vh } canvas { display: block }
+            dialog { inset: 0 auto auto 200px; margin: 0; padding: 0; border: 0; width: 100px; height: 100px;
+              background: rgb(0, 0, 255) } ::backdrop { background: none }
+            [popover] { inset: 0 auto auto 400px; margin: 0; padding: 0; border: 0; width: 100px;
+              height: 100px; background: rgb(255, 0, 255) }
+            @keyframes in { from { opacity: 0 } to { opacity: 1 } }
+            #late { opacity: 0; animation: in .01s forwards; position: absolute; left: 600px; top: 0;
+              width: 100px; height: 100px; background: rgb(0, 255, 255) }
+            #icon { position: absolute; left: 800px; top: 0; width: 100px; height: 100px;
+              background: rgb(0, 128, 0); mask: url(icon.svg) }</style><div id=icon></div>
+          <canvas width=100 height=100></canvas><input id=text><input id=check type=checkbox>
+          <select><option>one<option>two</select><textarea></textarea><p id=scripted>x</p><div id=late></div>
+          <dialog></dialog><div popover></div>
+          <script>
+            const paint = document.querySelector('canvas').getContext('2d')
+            paint.fillStyle = 'rgb(255, 128, 0)'; paint.fillRect(0, 0, 100, 100)
+            document.querySelector('#text').value = 'typed'; document.querySelector('#check').checked = true
+            document.querySelector('select').value = 'two'; document.querySelector('textarea').value = 'long'
+            const sheet = new CSSStyleSheet(); sheet.replaceSync('#scripted { color: rgb(1, 2, 3) }')
+            document.adoptedStyleSheets = [sheet]
+            document.querySelector('dialog').showModal(); document.querySelector('[popover]').showPopover()
+          </script>""")
+        (self.version / "icon.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1H0z"/></svg>')
+        visitor = self.visit()
+        visitor.wait_for("%s.contentDocument.getElementById('icon')" % visitor.frame())
+        visitor.press("[data-mode=mark-up]")
+        visitor.wait_for(visitor.frame(kind="frozen"))
+        seen = visitor.run("""(() => { const frozen = %s.contentDocument, one = (s) => frozen.querySelector(s)
+          return [one('#text').value, one('#check').checked, one('select').value, one('textarea').value,
+            frozen.defaultView.getComputedStyle(one('#scripted')).color, one('dialog').matches(':modal'),
+            one('[popover]').matches(':popover-open'), frozen.scripts.length] })()""" % visitor.frame(kind="frozen"))
+        self.assertEqual(seen, ["typed", True, "two", "long", "rgb(1, 2, 3)", True, True, 0])
+        visitor.press("[data-tool=pin]")
+        visitor.draw((800, 500))
+        visitor.type("All there?")
+        visitor.press("#send")
+        picture = re.search(r"Picture.*: (/.*\.png)", self.wait_for_feedback()).group(1)
+        with open(picture, "rb") as file:
+            data = b64encode(file.read()).decode()
+        colours = visitor.run("""(async () => { const image = new Image()
+          image.src = 'data:image/png;base64,%s'; await image.decode()
+          const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
+          canvas.drawImage(image, 0, 0); const scale = image.width / document.querySelector('.window').clientWidth
+          return [50, 250, 450, 650, 850].map((x) =>
+            [...canvas.getImageData(x * scale, 50 * scale, 1, 1).data].slice(0, 3)) })()""" % data)
+        self.assertEqual(colours, [[255, 128, 0], [0, 0, 255], [255, 0, 255], [0, 255, 255], [0, 128, 0]])
+
+    def test_a_sketch_wider_than_the_phone(self):
+        page = self.version / "index.html"
+        page.write_text(page.read_text().replace("width=device-width", "width=1000"))
+        visitor = self.visit(390, 844, touch=True)
+        self.assertEqual(visitor.in_sketch("sketch.innerWidth"), 1000)
+        visitor.press("[data-mode=mark-up]")
+        visitor.wait_for(visitor.frame(kind="frozen"))
+        visitor.press("[data-tool=circle]")
+        x, y = visitor.middle_of("[data-name='Write button']", FROZEN)
+        visitor.draw((x - 16, y - 9), (x, y), (x + 16, y + 9))
+        visitor.shot("phone-wide-sketch")
+        visitor.press("#send")
+        words = self.wait_for_feedback()
+        self.assertIn('around "Write button"', words)
+        self.assertIn("window 1000×", words)
 
 
 class UpdateTest(PageTest):
@@ -250,7 +330,7 @@ class MarkingTest(PageTest):
         self.assertEqual(self.count(visitor), 1)
         visitor.key("z", modifiers=2 | 8)
         self.assertEqual(self.count(visitor), 2)
-        visitor.press(".drawing [data-note='0'] .rim")
+        visitor.press(".drawing [data-note='0'] .badge")
         visitor.press("#delete-note")
         self.assertEqual(self.count(visitor), 1)
         visitor.key("z", modifiers=2)

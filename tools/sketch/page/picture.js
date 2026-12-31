@@ -5,7 +5,7 @@ import { drawNotes } from './marks.js'
 
 /** Resolves once the screen is there, with how many pixels the marked elements lie elsewhere than
     on the owner's screen. */
-window.showForPicture = async ({ edition, view, width, height, html, notes }) => {
+window.showForPicture = async ({ edition, view, width, height, dark, html, notes }) => {
   const frame = document.createElement('iframe')
   frame.sandbox = 'allow-same-origin'
   frame.width = width
@@ -20,7 +20,7 @@ window.showForPicture = async ({ edition, view, width, height, html, notes }) =>
   drawing.setAttribute('width', width)
   drawing.setAttribute('height', height)
   document.body.append(drawing)
-  drawNotes(drawing, notes, { width, height })
+  drawNotes(drawing, notes, { width, height, dark })
   await new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted)))
   return shiftOf(frame.contentDocument, notes)
 }

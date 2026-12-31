@@ -19,6 +19,10 @@ MIDDLE = """(() => {
   const box = element.getBoundingClientRect()
   const around = frame ? frame.getBoundingClientRect() : { x: 0, y: 0, width: 1 }
   const scale = frame ? around.width / frame.offsetWidth : 1
+  if (!frame) {
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+    if (!hit || !element.contains(hit)) return null
+  }
   return [around.x + (box.x + box.width / 2) * scale, around.y + (box.y + box.height / 2) * scale]
 })()"""
 
@@ -27,7 +31,7 @@ class Visitor:
     def __init__(self, browser, address, width, height, touch=False, dark=False, beside=None):
         self.tab = browser.open_tab(beside and beside.tab)
         self.touch = touch
-        self.tab.show_as(width, height, 2 if touch else 1, touch, dark)
+        self.tab.show_as(width, height, 2, touch, dark)
         self.tab.call("Runtime.enable")
         self.tab.go_to(address)
         self.see_sketch()
@@ -53,7 +57,7 @@ class Visitor:
 
     def middle_of(self, selector, inside=None):
         found = self.run(MIDDLE % ("true" if inside else "false", json.dumps(inside or ""), json.dumps(selector)))
-        assert found, "There is no %s" % selector
+        assert found, "There is no %s that can be pressed" % selector
         return found
 
     def press(self, selector, inside=None):
@@ -104,8 +108,8 @@ class Visitor:
 
     # Seeing
 
-    def picture(self, clip=None, scale=1):
-        more = {"clip": dict(clip, scale=scale)} if clip else {}
+    def picture(self, clip=None):
+        more = {"clip": dict(clip, scale=1)} if clip else {}
         return base64.b64decode(self.tab.call("Page.captureScreenshot", format="png", **more)["data"])
 
     def shot(self, name):

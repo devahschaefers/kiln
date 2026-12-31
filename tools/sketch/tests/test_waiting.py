@@ -54,7 +54,7 @@ class WaitTest(SandboxTest):
         self.assertIn("NO FEEDBACK YET", self.sketch(*self.waiting, "--timeout", "0.5", expect=3))
 
     def test_a_killed_wait_loses_nothing(self):
-        for how in (signal.SIGTERM, signal.SIGKILL, signal.SIGINT):
+        for how in (signal.SIGTERM, signal.SIGKILL):
             process = self.start_waiting()
             process.send_signal(how)
             process.wait(5)

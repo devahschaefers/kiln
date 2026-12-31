@@ -104,7 +104,8 @@ body:not([data-doing=marking]) :is(#tools, #send),
 body:not([data-doing=looking]) #flip,
 body[data-doing=marking] :is(#views, #agent),
 body[data-doing=looking] :is(#versions, #views, #mode, #agent),
-body[data-only-look] :is(#mode, #agent, #open-notes) { display: none }
+body[data-only-look] :is(#mode, #agent, #open-notes),
+#stop-marking { display: none }
 body[data-doing=using].has-draft #send { display: block }
 
 /* Sketches */
@@ -144,8 +145,11 @@ body[data-doing=using].has-draft #send { display: block }
 .drawing .selected .rim { fill: var(--ink) }
 body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
 
+body[data-doing=looking] .pane { visibility: hidden }
 #look-back { position: absolute; inset: 0 10px 10px; z-index: 5; background: var(--ground) }
-#look-back .window { height: 100% }
+#look-back .window { height: 100%; background: none; box-shadow: none; border-radius: 0 }
+#look-back iframe { box-shadow: 0 0 0 1px var(--line) }
+@media (min-width: 761px) { .notes-open #look-back { right: 340px } }
 #look-back iframe.sketch { z-index: 1 }
 #look-back .now iframe.sketch { z-index: 4 }
 .nothing { margin: auto; color: var(--soft); text-align: center; max-width: 30em }
@@ -176,6 +180,7 @@ body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(
 #notes > header span { flex: 1; color: var(--soft); text-align: right }
 #notes > header button { padding: 0 5px }
 #notes-list { overflow: auto; padding: 0 8px 12px; overscroll-behavior: contain }
+#notes-list h2:first-child { padding-top: 2px }
 #notes-list h2 { font-size: 12px; font-weight: 500; color: var(--soft); display: flex;
   justify-content: space-between; padding: 14px 8px 4px }
 .row { display: flex; gap: 9px; width: 100%; height: auto; padding: 7px 8px; text-align: left;
@@ -220,7 +225,7 @@ body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(
 
 /* Too narrow for all of it in one bar */
 
-@media (max-width: 1080px) {
+@media (max-width: 900px) {
   #agent span { display: none }
 }
 
@@ -238,6 +243,8 @@ body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(
   .window { border-radius: 0 }
   body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(--mark) }
   #agent { padding: 0 4px }
+  body[data-doing=marking] #mode { display: none }
+  body[data-doing=marking] #stop-marking { display: flex; padding: 0 9px; color: var(--soft) }
   .tools { gap: 0; flex: 1; justify-content: space-between; max-width: 280px }
   .tools button { width: 38px }
   .tools i { margin: 0 2px }
@@ -254,7 +261,7 @@ body[data-doing=marking] .pane:not(.away) .window { box-shadow: 0 0 0 1.5px var(
   #notes { inset: auto 0 0; width: auto; max-height: 72%; border-radius: 16px 16px 0 0;
     padding-bottom: env(safe-area-inset-bottom); animation: rise .18s ease-out; font-size: 15px }
   #notes-list h2 { font-size: 13px }
-  #toast { bottom: calc(68px + env(safe-area-inset-bottom)); width: max-content; font-size: 14px }
+  #toast { bottom: auto; top: calc(58px + env(safe-area-inset-top)); width: max-content; font-size: 14px }
   #menu { font-size: 15px }
 }
 

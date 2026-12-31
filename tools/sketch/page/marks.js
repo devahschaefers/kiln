@@ -7,21 +7,22 @@ export const MARK_COLOUR = '#ff4b33'
 
 /** Draws `notes` into `svg`, which covers a screen of `width` × `height`. `scale` is how large the
     screen is shown; lines and numbers are the same size at any scale. */
-export function drawNotes(svg, notes, { width, height, scale = 1, selected = null }) {
+export function drawNotes(svg, notes, { width, height, dark, scale = 1, selected = null }) {
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
   const unit = 1 / scale
+  const halo = dark ? 'rgb(0 0 0 / .45)' : 'rgb(255 255 255 / .8)'
   svg.replaceChildren(...notes.map((note, index) => {
     const group = make('g', { 'data-note': index, class: note === selected ? 'selected' : '' })
     if (note.kind !== 'pin') {
       const outlines = outlinesOf(note, unit)
       const line = { fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
-      for (const [stroke, thick] of [['rgb(255 255 255 / .8)', 5.5], [MARK_COLOUR, 2.75]]) {
+      for (const [stroke, thick] of [[halo, 5.5], [MARK_COLOUR, 2.75]]) {
         for (const d of outlines) {
           group.append(make('path', { ...line, d, stroke, 'stroke-width': thick * unit }))
         }
       }
     }
-    group.append(badge(note, note.number ?? index + 1, unit, { width, height }))
+    group.append(badge(note, note.number ?? index + 1, unit, { width, height }, halo))
     return group
   }))
 }
@@ -75,7 +76,7 @@ export function badgePlace(note, unit, { width, height }) {
   }
 }
 
-function badge(note, number, unit, size) {
+function badge(note, number, unit, size, halo) {
   const { x, y } = badgePlace(note, unit, size)
   const group = make('g', { class: 'badge', transform: `translate(${x} ${y}) scale(${unit})` })
   const words = make('text', {
@@ -85,7 +86,7 @@ function badge(note, number, unit, size) {
   words.textContent = number
   group.append(
     make('circle', { r: 20, fill: 'transparent' }), // what a finger can hit
-    make('circle', { r: 11.5, fill: '#fff', class: 'rim' }),
+    make('circle', { r: 11.5, fill: halo, class: 'rim' }),
     make('circle', { r: 10, fill: MARK_COLOUR }),
     words,
   )

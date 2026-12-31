@@ -143,11 +143,10 @@ function matches(element, selector) {
 export async function showFrozen(frame, html) {
   const doc = frame.contentDocument
   const root = doc.adoptNode(new DOMParser().parseFromString(html, 'text/html').documentElement)
-  const sheets = [...root.querySelectorAll('link[rel=stylesheet]')].map(
-    (link) => new Promise((done) => { link.onload = link.onerror = done }),
-  )
   doc.replaceChild(root, doc.documentElement)
-  await atMost(4000, Promise.all(sheets))
+  // Looked at rather than listened for: Safari tells nobody of a load in a document without scripts
+  const links = [...doc.querySelectorAll('link[rel=stylesheet]')]
+  await until(() => links.every((link) => link.sheet), 2500)
   await contentLoaded(doc)
   for (const element of doc.querySelectorAll('[data-frozen-modal]')) {
     element.removeAttribute('open')
@@ -168,8 +167,39 @@ export function frozenFrameAddress(edition, view) {
 
 /** Resolves once fonts and pictures are there, or after a moment without them. */
 export async function contentLoaded(doc) {
-  const pictures = [...doc.images].map((image) => image.decode().catch(() => {}))
-  await atMost(2500, Promise.all([doc.fonts?.ready, ...pictures]))
+  const inCss = [...picturesInCss(doc)].map((address) => {
+    const image = new Image()
+    image.src = address
+    return image
+  })
+  await until(() => [...doc.images, ...inCss].every((image) => image.complete), 2500)
+  await until(() => doc.fonts?.status !== 'loading', 2500)
+}
+
+const PICTURED = ['background-image', 'mask-image', '-webkit-mask-image', 'border-image-source',
+  'list-style-image', 'content']
+
+/** The addresses of icons and other pictures that only the style names. */
+function picturesInCss(doc) {
+  const found = new Set()
+  for (const element of doc.querySelectorAll('body, body *')) {
+    for (const part of [null, '::before', '::after']) {
+      const style = doc.defaultView.getComputedStyle(element, part)
+      for (const name of PICTURED) {
+        const value = style.getPropertyValue(name)
+        if (!value.includes('url(')) continue
+        for (const [, address] of value.matchAll(/url\("([^"]+)"\)/g)) {
+          if (!address.startsWith('data:')) found.add(address)
+        }
+      }
+    }
+  }
+  return found
+}
+
+async function until(condition, milliseconds) {
+  const end = performance.now() + milliseconds
+  while (!condition() && performance.now() < end) await new Promise((later) => setTimeout(later, 8))
 }
 
 export function atMost(milliseconds, promise) {

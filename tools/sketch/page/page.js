@@ -173,6 +173,7 @@ function startMarking(frozen = freezeShown()) {
   if (doing === 'looking') stopLooking()
   doing = 'marking'
   closeMenu()
+  $('toast').hidden = true
   for (const [pane, screen] of frozen) pane.cover(draft.add(screen))
   remember()
   render()
@@ -237,14 +238,16 @@ function select(note, frozen = null, { type = false } = {}) {
   selected = note && { note, frozen }
   const editor = $('editor')
   const field = editor.querySelector('textarea')
-  editor.hidden = !note
+  // Beside the list, which says the same, the words would only cover the drawing
+  const says = note && (doing === 'marking' || note.text || note.answer?.text)
+  editor.hidden = !says || (doing === 'looking' && !$('notes').hidden)
   editor.querySelector('p')?.remove()
   if (note) {
     const reading = doing === 'looking'
     editor.classList.toggle('reading', reading)
     if (reading) {
       const { text, answer } = note
-      editor.append(h('p', {}, text || 'No words', answer?.text ? h('br') : '',
+      editor.append(h('p', {}, text, text && answer?.text ? h('br') : '',
         answer?.text ? h('span', { style: 'color: var(--soft)' }, answer.text) : ''))
     } else {
       field.value = note.text
@@ -263,7 +266,8 @@ function placeEditor() {
   const editor = $('editor')
   const { x, y } = selected.frozen.placeOf(selected.note)
   const { offsetWidth: width, offsetHeight: height } = editor
-  const left = x + 18 + width < innerWidth - 8 ? x + 18 : x - 18 - width
+  const edge = innerWidth - ($('notes').hidden || onPhone.matches ? 8 : $('notes').offsetWidth + 18)
+  const left = x + 18 + width < edge ? x + 18 : x - 18 - width
   editor.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, left))}px`
   editor.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, y - 15))}px`
 }
@@ -550,6 +554,7 @@ function renderNotes() {
 
 function toggleNotes(open = $('notes').hidden) {
   $('notes').hidden = !open
+  document.body.classList.toggle('notes-open', open)
   if (open) renderNotes()
 }
 
@@ -705,6 +710,7 @@ function listen() {
     frozenOnPress = null
   })
   $('mode').querySelector('[data-mode=use]').addEventListener('click', stopMarking)
+  $('stop-marking').addEventListener('click', stopMarking)
   $('tools').addEventListener('click', (event) => {
     const button = event.target.closest('[data-tool]')
     if (button) chooseTool(button.dataset.tool)
@@ -741,6 +747,7 @@ function listen() {
   })
   addEventListener('blur', closeMenu) // a press in the sketch
   addEventListener('resize', () => { render(); placeEditor() })
+  new ResizeObserver(placeEditor).observe($('stage'))
   onPhone.addEventListener('change', arrangeBars)
   // The keyboard of a phone covers the page without the page being told
   visualViewport?.addEventListener('resize', aboveKeyboard)
@@ -754,11 +761,11 @@ function aboveKeyboard() {
 
 function arrangeBars() {
   const [top, bottom] = [$('top'), $('bottom')]
-  const main = ['views', 'tools', 'flip', 'mode', 'send']
+  const main = ['views', 'stop-marking', 'tools', 'flip', 'mode', 'send']
   if (onPhone.matches) {
     bottom.append(...main.map($))
   } else {
-    $('versions').after($('views'), $('tools'), $('flip'))
+    $('versions').after($('views'), $('stop-marking'), $('tools'), $('flip'))
     top.append($('agent'), $('open-notes'), $('mode'), $('send'))
   }
   render()
@@ -830,7 +837,7 @@ function receive(next) {
     .filter((note) => note.answer && note.answer.at !== answersBefore.get(note.id))
   const said = news.findLast((note) => note.answer.state !== 'working')
   if (said && $('notes').hidden) {
-    toast(`${said.number}  ${said.answer.text || 'Done'}`)
+    toast(`Note ${said.number}: ${said.answer.text || 'done'}`)
   }
 }
 
