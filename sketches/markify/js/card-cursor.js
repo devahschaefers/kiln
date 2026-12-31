@@ -14,7 +14,11 @@ whenArriving(() => { at = null; });
 /** Without those a shelf cuts off */
 const cards = () => [...document.querySelectorAll(`#page :is(${CARDS})`)].filter((card) => card.offsetTop < card.parentElement.offsetTop + card.parentElement.clientHeight || !card.matches(".card"));
 
-const mark = () => { if (at != null) cards()[at]?.classList.add("at"); };
+function mark() {
+  if (at == null || cursor()) return;
+  document.querySelectorAll("#page .at").forEach((other) => other.classList.remove("at"));
+  cards()[at]?.classList.add("at");
+}
 whenDrawn(mark);
 
 const isAmongSongs = () => isPage("search") || isPage("library-search") || isPage("artist");
@@ -28,7 +32,6 @@ export const targetOf = (card) => card.dataset.key ?? card.dataset.do.split(" ")
 
 export function pickCard(i) {
   at = i;
-  document.querySelectorAll("#page .at").forEach((other) => other.matches(CARDS) && other.classList.remove("at"));
   mark();
   cards()[i]?.scrollIntoView({ block: "nearest" });
 }
