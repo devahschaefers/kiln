@@ -6,9 +6,12 @@ export function rangesOf(numbers) {
   return ranges.map(([first, last]) => (first === last ? first : `${first}-${last}`)).join(",");
 }
 
+/** An address may ask for any range; no list is longer than this */
+const LONGEST = 10000;
+
 export function numbersIn(ranges) {
   return (ranges ?? "").split(",").filter(Boolean).flatMap((range) => {
     const [first, last = first] = range.split("-").map(Number);
-    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    return Array.from({ length: Math.min(last - first + 1, LONGEST) }, (_, i) => first + i);
   });
 }

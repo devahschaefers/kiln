@@ -36,7 +36,7 @@ let kept;
 let keptAtFirst;
 export const library = () => kept;
 export const keepInLibrary = (changes) => { kept = { ...kept, ...changes }; };
-const beginWith = (all) => { kept = all; keptAtFirst = all; };
+const beginWith = (contents) => { kept = contents; keptAtFirst = contents; };
 export const fillLibrary = () => beginWith({
   liked: songsOf(LIKED), playlists: PLAYLISTS.map(withSongs), savedAlbums: ALBUMS.slice(0, SAVED_ALBUMS), followedArtists: ARTISTS.slice(0, FOLLOWED_ARTISTS),
   mixes: MIXES.map(withSongs), playedLast: songsOf(PLAYED_LAST),
@@ -122,13 +122,13 @@ export const placeAt = (page) => placeIn(kept, page);
 /** The place as it is after a reload: without what was changed since */
 export const placeAfterReload = (page) => placeIn(keptAtFirst, page);
 
-function placeIn(library, page) {
+function placeIn(contents, page) {
   const [kind, id] = page.split(/\/(.*)/s);
-  const thing = { album: albumWith, playlist: playlistWith, artist: artistWith, "liked-by": artistWith }[kind]?.(id, library);
-  if (kind === "liked") return { page, name: "Liked Songs", songs: library.liked };
+  const thing = { album: albumWith, playlist: playlistWith, artist: artistWith, "liked-by": artistWith }[kind]?.(id, contents);
+  if (kind === "liked") return { page, name: "Liked Songs", songs: contents.liked };
   if (!thing) return null;
   if (kind === "artist") return { page, thing, name: thing.name, songs: popularOf(thing) };
-  if (kind === "liked-by") return { page, thing, name: `Liked songs by ${thing.name}`, songs: likedOf(thing, library) };
+  if (kind === "liked-by") return { page, thing, name: `Liked songs by ${thing.name}`, songs: likedOf(thing, contents) };
   return { page, thing, name: thing.name, songs: thing.songs };
 }
 

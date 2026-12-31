@@ -51,12 +51,12 @@ const findEverywhere = (words) => (isSignedIn() ? find(words) : { songs: [], alb
 
 const findInLibrary = (words) => find(words, { inLibrary: true });
 
-/** Each of the two pages has its own */
-const recentsHere = () => (isPage("library-search") ? "recentLibrarySearches" : "recentSearches");
+/** Which of the library's lists this page shows: each of the two pages has its own */
+const recentsKey = () => (isPage("library-search") ? "recentLibrarySearches" : "recentSearches");
 
 function recent() {
   noSongsOnPage();
-  const list = library()[recentsHere()];
+  const list = library()[recentsKey()];
   if (!list.length) return null;
   return html`
     <section data-name="Recent searches">${sectionRow("Recent", textAction("Clear", "clear-recents"), "shelf")}
@@ -86,8 +86,8 @@ whenArriving(() => { if (isPage("search") || isPage("library-search")) focusOn("
 
 actions({
   "clear-search": () => { type(""); focusOn(".search-field"); draw(); },
-  "clear-recents": () => { keepInLibrary({ [recentsHere()]: [] }); draw(); },
-  "forget-recent": closingMenu((page) => { keepInLibrary({ [recentsHere()]: library()[recentsHere()].filter((other) => other !== page) }); draw(); }),
+  "clear-recents": () => { keepInLibrary({ [recentsKey()]: [] }); draw(); },
+  "forget-recent": closingMenu((page) => { keepInLibrary({ [recentsKey()]: library()[recentsKey()].filter((other) => other !== page) }); draw(); }),
   "open-search": (page) => openSearch(page),
   "search-spotify": () => openSearch("search", address.options.q ?? address.options.filter),
   "search-for": (words) => openSearch("search", words),
