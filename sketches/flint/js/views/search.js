@@ -1,9 +1,9 @@
 // The search sheet over any page (views/search.rs)
 
 import { actions, when } from "../actions.js";
-import { address, change, changeWhileTyping, go, here } from "../address.js";
+import { address, change, changeWhileTyping, go, here, whenArriving } from "../address.js";
 import { shortDate } from "../dates.js";
-import { draw, focusOn, whenDrawn } from "../draw.js";
+import { draw, focusOn } from "../draw.js";
 import { html } from "../html.js";
 import * as mailbox from "../mailbox.js";
 import { avatar, nameOf } from "../people.js";
@@ -86,10 +86,8 @@ export function openSearch(words = "") {
 
 export const closeSearch = () => change({ search: null });
 
-// Opened by the address: the keys go to its field
-whenDrawn(() => {
-  if (address.options.search != null && !document.activeElement?.closest(".search-sheet")) document.querySelector(".search-field").focus();
-});
+// Opened by the address
+whenArriving(() => { if (address.options.search != null) focusOn(".search-field"); });
 
 when("input", ".search-field", ({ value }) => { chosen = 0; changeWhileTyping({ search: value }); });
 

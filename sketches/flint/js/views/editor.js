@@ -115,13 +115,20 @@ function formatWhatWasTyped() {
   const bold = line.text.match(/\*\*([^*]+)\*\*$/);
   const { anchorNode, anchorOffset } = getSelection();
   if (!bold || anchorNode.nodeType !== Node.TEXT_NODE || anchorOffset < bold[0].length) return;
-  getSelection().setBaseAndExtent(anchorNode, anchorOffset - bold[0].length, anchorNode, anchorOffset);
-  document.execCommand("insertText", false, bold[1]);
-  const { anchorNode: node, anchorOffset: end } = getSelection();
-  getSelection().setBaseAndExtent(node, end - bold[1].length, node, end);
-  document.execCommand("bold");
-  getSelection().collapseToEnd();
-  if (document.queryCommandState("bold")) document.execCommand("bold");
+  makeBold(anchorNode, anchorOffset - bold[0].length, anchorOffset, bold[1]);
+}
+
+/** What is typed after the bold words goes in a text of its own, held open by a zero-width space */
+function makeBold(node, start, end, words) {
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  range.deleteContents();
+  const [bold, after] = [document.createElement("b"), document.createTextNode("\u200b")];
+  bold.textContent = words;
+  range.insertNode(after);
+  range.insertNode(bold);
+  getSelection().collapse(after, 1);
 }
 
 function replaceLine({ range }, format) {

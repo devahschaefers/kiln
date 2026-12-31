@@ -47,7 +47,7 @@ function takeWhile(lines, fits) {
 export function markdownFrom(editor) {
   const lines = [];
   for (const node of editor.childNodes) lines.push(...linesOf(node));
-  return lines.join("\n").replace(/\u00a0/g, " ").replace(/\u200b/g, "");
+  return lines.join("\n").replace(/\u00a0/g, " ").replace(/\u200b/g, "").replace(/\n+$/, "");
 }
 
 function linesOf(node) {

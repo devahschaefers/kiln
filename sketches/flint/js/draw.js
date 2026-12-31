@@ -31,6 +31,8 @@ export function draw() {
 }
 
 function putKeysIn(field) {
+  // In a frame that nobody is using, leave the keys where they are
+  if (!document.hasFocus()) return;
   field?.focus({ preventScroll: true });
   if (field instanceof HTMLInputElement) field.setSelectionRange(field.value.length, field.value.length);
   if (!field?.isContentEditable) return;
