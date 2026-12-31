@@ -49,7 +49,7 @@ function page() {
   document.body.classList.toggle("is-playing", player.playing);
   if (isCovered()) return null;
   const view = pages[kindOfPage()] ?? homePage;
-  return html`<div class="page ${kindOfPage()}" data-key="${address.page}">${view()}</div>`;
+  return html`<div class="page" data-key="${address.page}">${view()}</div>`;
 }
 
 layer("page", page);

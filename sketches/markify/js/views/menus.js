@@ -29,7 +29,7 @@ export function menus() {
   return html`
     <div class="menu-backdrop" data-do="close-menu"></div>
     ${items && html`
-      <div class="popover context-menu ${kind}" data-name="${{ devices: "Devices menu", sort: "Sort menu", more: "More menu" }[kind] ?? "Right-click menu"}">
+      <div class="popover context-menu" data-name="${{ devices: "Devices menu", sort: "Sort menu", more: "More menu" }[kind] ?? "Right-click menu"}">
         ${items.map((item) => (item === "divider" ? html`<div class="popover-divider"></div>` : popoverItem(item[0], item[1], { ...item[2], isAt: i++ === at })))}
       </div>`}`;
 }

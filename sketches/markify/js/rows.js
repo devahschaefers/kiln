@@ -41,7 +41,7 @@ function row(song, i, { lead, compact, by, hasAlbum, words, picked, isAt }) {
   const artists = others.map((artist, n) => html`${n > 0 && ", "}<a class="link" data-do="go artist/${artist.id}" data-name="Artist link">${marked(artist.name, words)}</a>`);
   return html`
     <div class="song-row ${looks}" data-key="${song.id}" data-name="Song row" data-do="pick-row ${number}" data-twice="play-row ${number}" data-menu="row:${number}" ${!song.playable && html`data-tip="Not available in your country"`}>
-      <span class="lead ${lead}" data-do="play-row ${number}" data-name="Play from here">
+      <span class="lead" data-lead="${lead}" data-do="play-row ${number}" data-name="Play from here">
         ${lead === "art" ? cover(song.album, 40) : html`<span class="number">${lead === "number" && by ? song.number : number}</span>`}
         <span class="over">${isCurrent && player.playing ? html`<span class="bars"><i></i><i></i><i></i></span>` : ""}${icon(isCurrent && player.playing ? "pause-fill" : "play-fill")}</span>
       </span>

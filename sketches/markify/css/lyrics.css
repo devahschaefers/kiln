@@ -35,7 +35,7 @@ body:not(.is-playing) .pool { animation-play-state: paused; }
   }
   .lyrics:not(.duet) .companion { display: block; position: absolute; left: var(--cover-left); width: var(--cover); top: calc((100vh - var(--cover) - 78px) / 2 - 8px); }
 }
-.lyrics.poster .companion { display: flex; flex-direction: column; align-items: center; text-align: center; position: absolute; left: 50%; top: 50%; width: 260px; transform: translate(-50%, -54%); }
+.lyrics[data-timing="none"] .companion { display: flex; flex-direction: column; align-items: center; text-align: center; position: absolute; left: 50%; top: 50%; width: 260px; transform: translate(-50%, -54%); }
 .status { margin-top: 18px; font-size: 13.5px; color: rgb(255 255 255 / .45); }
 
 .lines-window {
@@ -74,10 +74,10 @@ body:not(.is-playing) .pool { animation-play-state: paused; }
 .credit { margin-top: calc(var(--size) * 1.2); font-size: 12px; color: rgb(255 255 255 / .35); }
 
 /* Without times: a page to read */
-.plain .lines { top: 100px; width: min(640px, var(--column)); }
-.plain .lyric { font-size: 30px; line-height: 40px; font-weight: 500; margin: 0; opacity: .86; transform: none; }
-.plain .lyric:hover::before { display: none; }
-.plain .rest { height: 22px; }
+[data-timing="plain"] .lines { top: 100px; width: min(640px, var(--column)); }
+[data-timing="plain"] .lyric { font-size: 30px; line-height: 40px; font-weight: 500; margin: 0; opacity: .86; transform: none; }
+[data-timing="plain"] .lyric:hover::before { display: none; }
+[data-timing="plain"] .rest { height: 22px; }
 
 .over-window-button { position: absolute; right: 32px; top: 48px; width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; color: var(--bright); }
 .over-window-button:hover { background: rgb(255 255 255 / .07); }

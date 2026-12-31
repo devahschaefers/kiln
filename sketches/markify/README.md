@@ -49,6 +49,8 @@ Each file says at its top which file of the app it copies. `js/main.js` lists th
 - `data-do="go liked"` runs the action `go` with `"liked"`, `data-twice` does on a double click, and
   `data-menu` names the menu of a right-click. Actions are defined at the end of the view they belong
   to: `actions({ go: (page) => … })`.
+- A class is a word written out in the view. What comes from data or from a kind (`${kind}`) goes in a data
+  attribute, as in `data-lead="number"`: as a class it would get the looks of any class of that name.
 - After changing anything, call `draw()` (the functions of `js/address.js` do it themselves). Every
   view is asked again and only what differs is changed on the page. Only the lyrics, the clock and the
   progress move by themselves.

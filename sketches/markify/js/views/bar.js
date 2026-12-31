@@ -76,7 +76,7 @@ const seekRow = (song) => html`
 
 /** A line to pull on: kind "seek" or "volume", filled to `share` of its width */
 const line = (kind, share, name) => html`
-  <span class="line ${kind} ${held?.dataset.line === kind && "held"}" data-line="${kind}" style="--share:${share.toFixed(5)}" data-name="${name}"><span class="track"><span class="reach"></span><span class="fill"></span></span><span class="knob"></span></span>`;
+  <span class="line ${held?.dataset.line === kind && "held"}" data-line="${kind}" style="--share:${share.toFixed(5)}" data-name="${name}"><span class="track"><span class="reach"></span><span class="fill"></span></span><span class="knob"></span></span>`;
 
 export const seekLine = () => line("seek", filledTo() / player.song.ms, "Progress bar");
 

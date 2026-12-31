@@ -68,7 +68,7 @@
 
 /* Before there is anything */
 .one-below-another { display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 12.5px; color: var(--meta); }
-.set-up { max-width: calc(560px + 2 * var(--page-x)); }
+.set-up { max-width: 560px; }
 .set-up .reason { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--body); }
 .set-up ol { list-style: none; margin: 22px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .set-up li { display: flex; gap: 16px; padding: 10px 0; }

@@ -25,7 +25,7 @@ export function lyricsPage() {
   const { kind, lines, isDuet } = lyricsOf(song);
   const { field, pools } = groundOf(song.album.cover);
   return html`
-    <div class="lyrics ${kind} ${isDuet && "duet"} ${kind === "none" && "poster"}" data-name="Lyrics" data-key="${song.id}" style="--field:${field}">
+    <div class="lyrics ${isDuet && "duet"}" data-timing="${kind}" data-name="Lyrics" data-key="${song.id}" style="--field:${field}">
       <div class="pools">${pools.map((colour) => html`<span class="pool" style="--pool:${colour}"></span>`)}</div>
       <div class="companion" data-name="Cover beside the lyrics">
         ${cover(song.album, 317, { fluid: true })}
