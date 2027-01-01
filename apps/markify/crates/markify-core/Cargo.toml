@@ -22,6 +22,8 @@ rodio = { version = "0.21", default-features = false, features = ["playback"] }
 librespot-core = { version = "0.8.0", default-features = false, features = ["native-tls"] }
 librespot-protocol = "0.8.0"
 librespot-metadata = { version = "0.8.0", default-features = false, features = ["native-tls"] }
+# Signing in in the browser (what librespot-oauth is made of)
+oauth2 = { version = "5.0", default-features = false, features = ["reqwest"] }
 protobuf = "3.7"
 http = "1"
 bytes = "1"

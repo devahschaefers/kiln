@@ -4633,6 +4633,7 @@ dependencies = [
  "librespot-protocol",
  "log",
  "markify-local-files",
+ "oauth2",
  "protobuf",
  "rodio",
  "serde",

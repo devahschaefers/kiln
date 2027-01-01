@@ -63,7 +63,7 @@ impl Closer {
     }
 
     /// `work`, or an error as soon as this is closed (`work` is dropped)
-    async fn unless_closed<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn unless_closed<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         let mut closed = self.0.subscribe();
         tokio::select! {
             biased;
