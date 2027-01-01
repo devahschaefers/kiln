@@ -833,7 +833,7 @@ impl Worker {
     }
 
     /// Those of `tracks` that play, as the queue holds them
-    fn to_queue(&mut self, mut tracks: Vec<Track>) -> Vec<Track> {
+    fn queueable(&mut self, mut tracks: Vec<Track>) -> Vec<Track> {
         tracks.retain(|t| self.can_come_up(t));
         self.local.songs.resolve_all(&mut tracks);
         tracks
@@ -907,19 +907,19 @@ impl Worker {
             Command::Shuffle(on) => session.queue.set_shuffle(on),
             Command::Repeat(repeat) => session.queue.repeat = repeat,
             Command::PlayNext(tracks) => {
-                let tracks = self.to_queue(tracks);
+                let tracks = self.queueable(tracks);
                 self.edit_queue(|q| q.play_next(tracks));
             }
             Command::AddToQueue(tracks) => {
-                let tracks = self.to_queue(tracks);
+                let tracks = self.queueable(tracks);
                 self.edit_queue(|q| q.add_to_queue(tracks));
             }
             Command::InsertQueued { tracks, at } => {
-                let tracks = self.to_queue(tracks);
+                let tracks = self.queueable(tracks);
                 self.edit_queue(|q| q.insert_manual(at, tracks));
             }
             Command::Place { tracks, front } => {
-                let tracks = self.to_queue(tracks);
+                let tracks = self.queueable(tracks);
                 self.edit_queue(|q| if front { q.play_next(tracks) } else { q.add_to_queue(tracks) });
                 if self.session.as_ref().is_some_and(|s| s.current().is_none()) {
                     self.session_command(Command::PlayQueued(0));

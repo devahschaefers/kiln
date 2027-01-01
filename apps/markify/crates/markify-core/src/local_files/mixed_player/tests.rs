@@ -44,13 +44,16 @@ impl Drop for Recorded {
     }
 }
 
+/// A Spotify playlist's songs, by its URI
+type StoredPlaylists = Arc<Mutex<Vec<(String, Vec<Track>)>>>;
+
 struct Rig {
     fake: FakeSpotify,
     player: Player,
     speaker: FakeSpeaker,
     volume: Volume,
     songs: LocalSongs,
-    stored: Arc<Mutex<Vec<(String, Vec<Track>)>>>,
+    stored: StoredPlaylists,
     /// What sounded on this Mac, in order: song names' last parts
     sounded: Arc<Mutex<Vec<String>>>,
     overlapped: Arc<AtomicBool>,
@@ -102,7 +105,7 @@ impl Rig {
         let connect = connect_to(&fake);
         connect.wait_for(WAIT, |s| s.online).expect("online");
         let volume = Volume::new(0.5);
-        let stored: Arc<Mutex<Vec<(String, Vec<Track>)>>> = Arc::default();
+        let stored: StoredPlaylists = Arc::default();
         let heard_until: Arc<Mutex<Option<Instant>>> = Arc::default();
         let output: MakeOutput = {
             let heard_until = heard_until.clone();
