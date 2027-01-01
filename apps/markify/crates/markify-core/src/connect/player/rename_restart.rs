@@ -10,9 +10,9 @@
 
 use super::*;
 
-/// How long Soloist has, from the rename, to be back in Spotify Connect.
-/// Stopping takes it up to 4 s, and starting a second or two. Shorter in
-/// tests.
+/// How long Soloist has to be back in Spotify Connect: from the rename, and
+/// for a press from when it was pressed. Stopping takes it up to 4 s, and
+/// starting a second or two. Shorter in tests.
 const BACK_WITHIN: Duration = if cfg!(test) { Duration::from_millis(2500) } else { Duration::from_secs(20) };
 
 /// This Mac's speaker is starting again to take `name`
@@ -30,6 +30,8 @@ struct HeldPress {
     command: Command,
     /// What was playing or paused, and where, when it was pressed
     seen: Option<Session>,
+    /// Since when something pressed waits: a later press has no more time
+    since: Instant,
 }
 
 #[derive(Clone)]
@@ -60,6 +62,12 @@ impl RenameRestart {
         self.press.is_some()
     }
 
+    /// The Soloist with the name is up, not the one it replaces (which has
+    /// the name too if that's changed back)
+    fn is_up(&self, speaker: &SpeakerState) -> bool {
+        speaker.name == self.name && !speaker.starting && !speaker.stopping
+    }
+
     fn is_this_mac(&self, id: &str, speaker: &SpeakerState) -> bool {
         [&self.old_id, &speaker.device_id].into_iter().flatten().any(|own| own.eq_ignore_ascii_case(id))
     }
@@ -70,8 +78,10 @@ impl RenameRestart {
     fn changed_since_press(&self, now: Option<&Session>, speaker: &SpeakerState) -> bool {
         let Some(press) = &self.press else { return false };
         let here = |s: &Session| self.is_this_mac(&s.device_id, speaker);
-        // A Soloist that has just started holds nothing of its own
-        let loaded_since = speaker.name == self.name && matches!(speaker.holds, Some(Some(_)));
+        // A Soloist that has just started holds nothing of its own (one that
+        // was renamed back in time still runs, with the song it had)
+        let had = press.seen.as_ref().map(|s| s.playback.track.uri.as_str());
+        let loaded_since = self.is_up(speaker) && speaker.holds.as_ref().is_some_and(|h| h.is_some() && h.as_deref() != had);
         let changed = match (&press.seen, now) {
             (None, None) => false,
             (Some(seen), None) => !here(seen),
@@ -88,7 +98,7 @@ impl Worker {
     pub(super) fn rename_restart_began(&mut self, name: SpeakerName, before: SpeakerState) {
         if before.name == name {
             // Back to the name it has: it starts again only if it was
-            // already stopping
+            // already being stopped
             if let Some(restart) = &mut self.rename_restart {
                 restart.name = name;
             }
@@ -105,10 +115,14 @@ impl Worker {
         // it is tried again on the next one
         self.sent_play = None;
         self.on_its_way_here = None;
-        // A start that was still waiting waits for the restart instead
-        let waiting = self.pending.take().or(self.for_speaker.take());
-        if let Some(start) = waiting {
+        // A start that was still waiting waits for the restart instead,
+        // unless a later one waits for the cluster
+        let waiting = self.for_speaker.take().or(self.pending.take());
+        if let Some(start) = waiting.filter(|_| !self.start_waits_for_cluster()) {
             self.dispatch(start.command, None);
+            if let Some(press) = self.rename_restart.as_mut().and_then(|r| r.press.as_mut()) {
+                press.since = start.since;
+            }
         }
     }
 
@@ -119,6 +133,9 @@ impl Worker {
         let speaker = self.speaker.as_ref().map(|s| s.state()).unwrap_or_default();
         let seen = Session::active_in(snap);
         let loaded_here = seen.as_ref().is_some_and(|s| restart.is_this_mac(&s.device_id, &speaker));
+        let elsewhere = seen.is_some() && !loaded_here;
+        let since = restart.press.as_ref().map_or_else(Instant::now, |press| press.since);
+        let holds_a_press = restart.holds_a_press();
         match command {
             Command::Transfer(ref to) => {
                 let to_this_mac = restart.is_this_mac(to, &speaker);
@@ -126,7 +143,7 @@ impl Worker {
                 if !to_this_mac {
                     return Some(command);
                 }
-                self.hold_press(command, seen);
+                self.hold_press(HeldPress { command, seen, since });
                 None
             }
             Command::Pause => {
@@ -141,20 +158,31 @@ impl Worker {
                 None
             }
             _ if is_start(&command) => {
-                self.take_back_starts();
-                if seen.is_some() && !loaded_here {
+                if elsewhere {
+                    self.take_back_starts();
                     return Some(command);
                 }
-                if let Some(command) = self.without_rows(command, seen.as_ref()) {
-                    self.hold_press(command, seen);
+                let loses_queued = self.queued_after_row(&command, seen.as_ref());
+                let Some(command) = self.without_rows(command, seen.as_ref()) else {
+                    self.error = Some(RESTARTING.into());
+                    return None;
+                };
+                self.take_back_starts();
+                self.hold_press(HeldPress { command, seen, since });
+                if loses_queued {
+                    self.error = Some(QUEUED_GONE.into());
                 }
                 None
             }
-            Command::Next | Command::Previous | Command::Seek(_) | Command::Shuffle(_) | Command::Repeat(_) | Command::Undo if loaded_here => {
+            _ if elsewhere => Some(command),
+            Command::Next | Command::Previous | Command::Seek(_) | Command::Shuffle(_) | Command::Repeat(_) | Command::Undo => {
                 self.error = Some(RESTARTING.into());
                 None
             }
-            _ if command.is_queue_edit() && loaded_here => {
+            // (With nothing here to queue behind, the songs wait in
+            // Markify's own list)
+            _ if command.is_queue_edit() && (loaded_here || holds_a_press) => {
+                self.queue_refused = true;
                 self.error = Some(RESTARTING.into());
                 None
             }
@@ -162,12 +190,12 @@ impl Worker {
         }
     }
 
-    fn hold_press(&mut self, command: Command, seen: Option<Session>) {
+    fn hold_press(&mut self, press: HeldPress) {
         log::info!("[connect] a press waits: this Mac's speaker is starting again under another name");
         self.error = None;
         self.guess = None;
         if let Some(restart) = &mut self.rename_restart {
-            restart.press = Some(HeldPress { command, seen });
+            restart.press = Some(press);
         }
     }
 
@@ -195,6 +223,15 @@ impl Worker {
         })
     }
 
+    /// `command` plays a queue row with songs queued by hand after it: they
+    /// go with the old Soloist's queue
+    fn queued_after_row(&self, command: &Command, seen: Option<&Session>) -> bool {
+        let (Command::PlayQueued(row), Some(session)) = (command, seen) else { return false };
+        let next = self.next_shown(&session.playback);
+        let at = queue::rows(&next, RESOLVE_NEXT).get(*row).copied();
+        at.is_some_and(|at| next[at + 1..].iter().any(|entry| entry.provider == Provider::Queue))
+    }
+
     /// Once the speaker is back, the press that was held goes to it. It's
     /// dropped if something else was started meanwhile, and fails if the
     /// speaker doesn't come back in time.
@@ -207,13 +244,19 @@ impl Worker {
             log::info!("[connect] a held press is dropped: something else was started since");
             self.drop_held_press();
         }
-        let Some(restart) = &self.rename_restart else { return };
-        let up = speaker.name == restart.name && !speaker.starting;
+        let Some(restart) = &mut self.rename_restart else { return };
+        let up = restart.is_up(&speaker);
         let listed = own::resolve(speaker.device_id.as_deref(), snap.cluster.as_ref()).id().map(str::to_string);
         let back = listed.filter(|_| up && now_current && speaker.signed_in && speaker.problem.is_none() && speaker.holds.is_some());
         let problem = speaker.problem.filter(|_| up);
-        if back.is_none() && problem.is_none() && restart.since.elapsed() < BACK_WITHIN {
-            return;
+        if back.is_none() && problem.is_none() {
+            if restart.press.as_ref().is_some_and(|press| press.since.elapsed() >= BACK_WITHIN) {
+                restart.press = None;
+                self.error = Some(NOT_BACK.into());
+            }
+            if restart.press.is_some() || restart.since.elapsed() < BACK_WITHIN {
+                return;
+            }
         }
         let took = restart.since.elapsed();
         let press = self.rename_restart.take().and_then(|r| r.press);
@@ -227,7 +270,7 @@ impl Worker {
             None => {
                 log::warn!("[connect] this Mac's speaker isn't back {} ms after its rename: {problem:?}", took.as_millis());
                 if press.is_some() {
-                    self.error = Some(problem.unwrap_or_else(|| NOT_BACK.into()));
+                    self.error = problem;
                 }
             }
         }
@@ -236,7 +279,7 @@ impl Worker {
     /// To `id`, whatever Spotify still says is active: that may be the
     /// speaker under the id it had before
     fn send_held(&mut self, press: HeldPress, id: &str, snap: &Snapshot) {
-        let HeldPress { command, seen } = press;
+        let HeldPress { command, seen, since } = press;
         let cluster = snap.cluster.as_ref();
         match (command, seen) {
             (Command::Transfer(_), _) => {
@@ -250,7 +293,7 @@ impl Worker {
             // Play and Resume: the session as it was when they were pressed
             (_, Some(session)) => self.load_again(id, &session.playback, session.position_ms),
             (Command::Resume { otherwise: Some(start) }, None) if self.held.is_empty() => {
-                self.send_held(HeldPress { command: *start, seen: None }, id, snap)
+                self.send_held(HeldPress { command: *start, seen: None, since }, id, snap)
             }
             _ if !self.held.is_empty() => {
                 let tracks = std::mem::take(&mut self.held);
@@ -286,5 +329,6 @@ impl Worker {
 }
 
 /// For what only a loaded Soloist can do
-const RESTARTING: &str = "This Mac’s speaker is restarting, so nothing changed";
-const NOT_BACK: &str = "This Mac’s speaker hasn’t come back since it was renamed, so nothing played";
+pub(super) const RESTARTING: &str = "This Mac’s speaker is restarting, so nothing changed";
+pub(super) const QUEUED_GONE: &str = "This Mac’s speaker is restarting, so the songs queued after this one are gone";
+pub(super) const NOT_BACK: &str = "This Mac’s speaker hasn’t come back since it was renamed, so nothing played";

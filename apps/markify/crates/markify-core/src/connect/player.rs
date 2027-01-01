@@ -46,6 +46,9 @@ pub struct SpeakerState {
     pub name: SpeakerName,
     /// Another name, which it takes the next time it starts
     pub next_name: Option<SpeakerName>,
+    /// It's to be stopped, and another one started in its place: what it
+    /// says of itself ends with it
+    pub stopping: bool,
     /// The id it gives itself, once known: the cluster lists it under
     /// this id (see [`own`])
     pub device_id: Option<String>,
@@ -173,6 +176,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             pending: None,
             waiting: None,
             received: 0,
+            queue_refused: false,
             running_seq: 0,
             add_landed: false,
             own_said: None,
@@ -336,6 +340,10 @@ fn current(snap: &Snapshot) -> bool {
 /// the speaker, and can't be matched to a speaker that hasn't said its id.
 /// Paused is not playing.
 fn may_play_here(snap: &Snapshot, speaker: &SpeakerState) -> bool {
+    // What it plays is ending already
+    if speaker.stopping {
+        return false;
+    }
     if speaker.playing {
         return true;
     }
@@ -428,6 +436,8 @@ struct Worker {
     waiting: Option<Waiting>,
     /// Queue edits received so far ([`Command::is_queue_edit`])
     received: u64,
+    /// The last of them was refused ([`PlayerState::queue_refused`])
+    queue_refused: bool,
     /// The queue command being run (its number), for the edits it makes
     running_seq: u64,
     /// An add_to_queue whose answer failed showed up in Spotify's queue
@@ -543,7 +553,8 @@ impl Worker {
                         || self.for_speaker.is_some()
                         || self.pending.is_some()
                         || self.waiting.is_some()
-                        || !self.edits.is_empty();
+                        || !self.edits.is_empty()
+                        || self.waiting_name_changed();
                     if due {
                         self.watch_rename_restart();
                         self.try_for_speaker();
@@ -780,13 +791,8 @@ impl Worker {
             None if self.speaker.is_some() => s.volume = self.volume,
             None => {}
         }
-        let speaker = self.speaker.as_ref().map(|speaker| speaker.state());
-        s.rename = match (&self.rename_restart, speaker.as_ref().and_then(|s| s.next_name.clone())) {
-            (Some(restart), _) => Some(Rename::UnderWay(restart.name.clone())),
-            (None, Some(name)) => Some(Rename::Waiting { name, restart_now: self.restart_now() }),
-            (None, None) => None,
-        };
-        s.speaker_name = speaker.map(|s| s.name);
+        s.rename = self.rename();
+        s.speaker_name = self.speaker.as_ref().map(|speaker| speaker.state().name);
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
         // say so once Markify gives up on it
@@ -802,6 +808,7 @@ impl Worker {
         s.answers_queue = true;
         let unsettled = self.edits.iter().map(|e| e.seq).chain(self.waiting.iter().flat_map(|w| w.commands.iter().filter_map(|c| c.seq))).filter(|&n| n > 0).min();
         s.queue_settled = unsettled.map_or(self.received, |n| n - 1);
+        s.queue_refused = self.queue_refused;
         if self.start_waits() {
             s.loading = true;
         }
@@ -872,8 +879,26 @@ impl Worker {
     /// without the owner's say is worse than a name that waits.
     fn restart_may_cut_off_a_song(&self) -> bool {
         let Some(speaker) = &self.speaker else { return false };
+        // While it starts again for a name, a start waits for that anyway
+        let start_waits = self.rename_restart.is_none() && self.start_waits();
         let on_its_way = self.on_its_way_here.as_ref().is_some_and(|song| song.since.elapsed() < ARRIVES);
-        self.start_waits() || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+        start_waits || on_its_way || may_play_here(&self.snapshot(), &speaker.state())
+    }
+
+    /// Where another name for the speaker stands
+    fn rename(&self) -> Option<Rename> {
+        if let Some(restart) = &self.rename_restart {
+            return Some(Rename::UnderWay(restart.name.clone()));
+        }
+        let name = self.speaker.as_ref()?.state().next_name?;
+        Some(Rename::Waiting { name, restart_now: self.restart_now() })
+    }
+
+    /// What's shown of a name that waits is out of date. Nothing tells of
+    /// some of what it depends on: a song overdue, or Soloist pausing.
+    fn waiting_name_changed(&self) -> bool {
+        let shown = self.state.lock().unwrap_or_else(|e| e.into_inner()).rename.clone();
+        shown.is_some() && shown != self.rename()
     }
 
     fn restart_now(&self) -> RestartNow {
@@ -1049,8 +1074,12 @@ impl Worker {
     fn start_waits(&self) -> bool {
         self.for_speaker.is_some()
             || self.pending.is_some()
-            || self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)))
+            || self.start_waits_for_cluster()
             || self.rename_restart.as_ref().is_some_and(|r| r.holds_a_press())
+    }
+
+    fn start_waits_for_cluster(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.commands.iter().any(|c| is_start(&c.command)))
     }
 
     /// Drop the plays that wait (for the cluster, or for Markify's own
@@ -1193,6 +1222,7 @@ impl Worker {
     /// [`PlayerState::queue_settled`])
     fn command(&mut self, command: Command) {
         let seq = command.is_queue_edit().then(|| {
+            self.queue_refused = false;
             self.received += 1;
             self.received
         });
@@ -1339,8 +1369,7 @@ impl Worker {
                 }
             }
             Command::RenameSpeaker { name, even_if_playing } => {
-                // While it starts again for another name, nothing plays on it
-                let restart_now = even_if_playing || self.rename_restart.is_some() || !self.restart_may_cut_off_a_song();
+                let restart_now = even_if_playing || !self.restart_may_cut_off_a_song();
                 let Some(speaker) = &mut self.speaker else { return };
                 let before = speaker.state();
                 speaker.rename(name.clone(), restart_now);

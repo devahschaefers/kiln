@@ -878,7 +878,7 @@ impl FakeSpeaker {
         s.name = s.next_name.take().unwrap_or(s.name.clone());
         fake.remove_device(id);
         fake.add_device(id, s.name.as_str());
-        (s.starting, s.signed_in, s.holds, s.device_id) = (false, true, Some(None), Some(id.to_string()));
+        (s.stopping, s.starting, s.signed_in, s.holds, s.device_id) = (false, false, true, Some(None), Some(id.to_string()));
     }
 
     pub fn make(&self) -> super::player::MakeSpeaker {
@@ -906,7 +906,7 @@ impl super::player::Speaker for FakeSpeaker {
             if !restart_now || s.next_name.is_none() {
                 return;
             }
-            (s.starting, s.signed_in, s.holds, s.device_id) = (true, false, None, None);
+            (s.stopping, s.starting, s.signed_in, s.holds, s.device_id) = (true, true, false, None, None);
         }
         let after = *self.comes_back.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(after), Some((_, id))) = (after, &self.tied) {
