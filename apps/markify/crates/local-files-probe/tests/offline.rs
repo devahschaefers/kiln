@@ -69,7 +69,7 @@ fn a_playlists_local_song_is_handed_over_found_and_decoded() {
 /// How many seconds came out of it
 fn decode_to_the_end(file: &MusicFile, position_ms: u32) -> f64 {
     let (told, events) = std::sync::mpsc::channel();
-    let player = LocalPlayer::start(&file.path, Duration::from_millis(position_ms.into()), false, Unpaced, move |event| drop(told.send(event))).unwrap();
+    let player = LocalPlayer::start(&file.path, Duration::from_millis(position_ms.into()), false, || Unpaced, move |event| drop(told.send(event))).unwrap();
     assert!(matches!(events.recv().unwrap(), PlayerEvent::Playing { .. }));
     assert_eq!(events.recv().unwrap(), PlayerEvent::Ended);
     player.decoded().as_secs_f64()

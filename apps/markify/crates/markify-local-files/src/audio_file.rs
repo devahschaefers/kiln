@@ -12,7 +12,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::well_known::METADATA_ID_ID3V1;
-use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag};
+use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag, StandardVisualKey, Visual};
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{TimeBase, Timestamp};
 
@@ -239,6 +239,15 @@ impl ItunesNote {
 }
 
 fn open_format(path: &Path) -> Result<(Box<dyn FormatReader>, Tags, Option<ItunesNote>)> {
+    let (format, revisions) = open_probed(path)?;
+    let mut tags = Tags::default();
+    revisions.iter().for_each(|revision| tags.fill_from(revision));
+    let itunes_note = revisions.iter().find_map(ItunesNote::find);
+    Ok((format, tags, itunes_note))
+}
+
+/// With everything the file says about itself, the best first
+fn open_probed(path: &Path) -> Result<(Box<dyn FormatReader>, Vec<MetadataRevision>)> {
     let file = std::fs::File::open(path).context("opening it")?;
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
@@ -256,10 +265,14 @@ fn open_format(path: &Path) -> Result<(Box<dyn FormatReader>, Tags, Option<Itune
     revisions.extend(metadata.current().cloned());
     // ID3v1 cuts a title off at 30 letters
     revisions.sort_by_key(|r| r.info.metadata == METADATA_ID_ID3V1);
-    let mut tags = Tags::default();
-    revisions.iter().for_each(|revision| tags.fill_from(revision));
-    let itunes_note = revisions.iter().find_map(ItunesNote::find);
-    Ok((format, tags, itunes_note))
+    Ok((format, revisions))
+}
+
+/// The picture in the file's tags (its cover), as the image file it is
+pub fn embedded_picture(path: &Path) -> Result<Option<Box<[u8]>>> {
+    let pictures: Vec<Visual> = open_probed(path)?.1.into_iter().flat_map(|revision| revision.media.visuals).filter(|v| !v.data.is_empty()).collect();
+    let cover = pictures.iter().position(|v| v.usage == Some(StandardVisualKey::FrontCover)).unwrap_or(0);
+    Ok(pictures.into_iter().nth(cover).map(|v| v.data))
 }
 
 impl Tags {

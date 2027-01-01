@@ -15,7 +15,10 @@ const DRAIN_STEP: Duration = Duration::from_millis(20);
 
 /// Where a player's sound goes: a device, or nowhere ([`crate::silence`]).
 /// Samples come as left, right, left, right…
-pub trait StereoOutput: Send {
+///
+/// It's opened and used on the player's own thread: a device's stream can't
+/// move to another.
+pub trait StereoOutput {
     /// Called once, before any samples. The rate is the file's: 48 kHz stays
     /// 48 kHz, and the output resamples if its device needs that.
     fn begin(&mut self, sample_rate: u32) -> Result<()>;
@@ -25,6 +28,21 @@ pub trait StereoOutput: Send {
     fn unheard(&self) -> Duration;
     /// Forgets what hasn't been heard, on a pause or a seek
     fn discard(&mut self);
+}
+
+impl StereoOutput for Box<dyn StereoOutput> {
+    fn begin(&mut self, sample_rate: u32) -> Result<()> {
+        (**self).begin(sample_rate)
+    }
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        (**self).write(samples)
+    }
+    fn unheard(&self) -> Duration {
+        (**self).unheard()
+    }
+    fn discard(&mut self) {
+        (**self).discard()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,24 +78,27 @@ struct Progress {
 }
 
 impl LocalPlayer {
-    /// `on_event` is called on the player's own thread
-    pub fn start(
+    /// `make_output` and `on_event` are called on the player's own thread
+    pub fn start<O: StereoOutput>(
         path: &Path,
         position: Duration,
         paused: bool,
-        mut output: impl StereoOutput + 'static,
+        make_output: impl FnOnce() -> O + Send + 'static,
         on_event: impl Fn(PlayerEvent) + Send + 'static,
     ) -> Result<LocalPlayer> {
         let mut file = AudioFile::open(path)?;
         file.seek(position)?;
-        output.begin(file.sample_rate()).context("starting the output")?;
         let progress = Arc::new(Progress::default());
         progress.set_heard(file.position());
         let (commands, received) = std::sync::mpsc::channel();
-        let playing = Playing { file, output, paused, commands: received, progress: progress.clone() };
+        let thread_progress = progress.clone();
         let thread = std::thread::Builder::new().name("local-player".into()).spawn(move || {
             // A damaged file can crash a decoder; that ends the song, not the app
-            let ended = std::panic::catch_unwind(AssertUnwindSafe(|| playing.run(&on_event)));
+            let ended = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut output = make_output();
+                output.begin(file.sample_rate()).context("starting the sound output")?;
+                Playing { file, output, paused, commands: received, progress: thread_progress }.run(&on_event)
+            }));
             match ended {
                 Ok(Ok(Stopped::AtTheEnd)) => on_event(PlayerEvent::Ended),
                 Ok(Ok(Stopped::Dropped)) => {}

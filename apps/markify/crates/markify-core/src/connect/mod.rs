@@ -1051,4 +1051,4 @@ fn wanted_songs(c: &Cluster) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

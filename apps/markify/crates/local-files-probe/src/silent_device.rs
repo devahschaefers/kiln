@@ -86,7 +86,7 @@ impl<'a> SilentDevice<'a> {
                 let song = self.findings.songs.len() - 1;
                 let tell = self.tell.clone();
                 let position = Duration::from_millis(position_ms.into());
-                match LocalPlayer::start(&file.path, position, paused, Silence::default(), move |event| drop(tell.send((song, event)))) {
+                match LocalPlayer::start(&file.path, position, paused, Silence::default, move |event| drop(tell.send((song, event)))) {
                     Ok(player) => self.decoding = Some(NowDecoding { song, player }),
                     Err(e) => {
                         self.receiver.stop();

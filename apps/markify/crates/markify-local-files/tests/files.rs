@@ -4,7 +4,7 @@ use markify_local_files::audio_file::AudioFile;
 use markify_local_files::music_folder::{FileMatch, MusicFolder};
 use markify_local_files::player::{LocalPlayer, PlayerEvent, StereoOutput};
 use markify_local_files::silence::Silence;
-use markify_local_files::synthetic::{write_m4a, write_m4a_of, write_mp3, write_wav, Ears, SongTags};
+use markify_local_files::synthetic::{write_m4a, write_m4a_of, write_mp3, write_mp3_with_cover, write_wav, Ears, SongTags};
 use markify_local_files::verification::verify;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
@@ -143,7 +143,7 @@ fn play(path: &Path, from: Duration, paused: bool) -> Played {
     let (told, events) = channel();
     let (rate, samples) = (Arc::default(), Arc::default());
     let output = Recording { silence: Silence::default(), rate: Arc::clone(&rate), samples: Arc::clone(&samples) };
-    let player = LocalPlayer::start(path, from, paused, output, move |event| drop(told.send(event))).unwrap();
+    let player = LocalPlayer::start(path, from, paused, || output, move |event| drop(told.send(event))).unwrap();
     (player, events, rate, samples)
 }
 
@@ -254,4 +254,16 @@ fn a_varying_bitrate_doesnt_shorten_a_song() {
     let music = MusicFolder::read(dir.path()).unwrap();
     let verified = verify(&music, &music.files[0]).unwrap();
     assert!(is_close(verified.decoded, 1000. * 1152. / 44_100., 0.001), "{verified:?}");
+}
+
+#[test]
+fn a_cover_in_the_tags_is_found() {
+    use markify_local_files::audio_file::embedded_picture;
+    let dir = tempfile::tempdir().unwrap();
+    let tags = || Some(SongTags { artist: "A", album: "B", title: "C" });
+    let with = write_mp3_with_cover(&dir.path().join("with.mp3"), tags(), 1., 44_100, Ears::Stereo, Some(b"\x89PNG made up"));
+    let without = write_mp3(&dir.path().join("without.mp3"), tags(), 1., 44_100, Ears::Stereo);
+    assert_eq!(embedded_picture(&with).unwrap().as_deref(), Some(&b"\x89PNG made up"[..]));
+    assert!(embedded_picture(&without).unwrap().is_none());
+    assert_eq!(MusicFolder::read(dir.path()).unwrap().files.len(), 2, "the picture is no part of the sound");
 }

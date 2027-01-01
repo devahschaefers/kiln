@@ -65,8 +65,8 @@ pub struct PlayerState {
     pub playing: bool,
     pub loading: bool,
     /// Position when `at` was taken; see [`PlayerState::position_ms`]
-    position_ms: u32,
-    at: Option<Instant>,
+    pub(crate) position_ms: u32,
+    pub(crate) at: Option<Instant>,
     /// The volume of whatever plays: another device's, or Markify's own
     pub volume: f32,
     /// `volume` is another device's and can't be changed: the device or
@@ -126,6 +126,20 @@ pub struct PlayerState {
     pub speaker_name: Option<SpeakerName>,
     /// Another name for it that Spotify's device list doesn't have yet
     pub rename: Option<Rename>,
+    /// What this Mac's speaker does, as far as it and Spotify say
+    pub speaker_activity: SpeakerActivity,
+    /// How many [`Command::PlayHere`] were received: an `error` seen with
+    /// fewer isn't about the last one
+    pub plays_here: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpeakerActivity {
+    #[default]
+    Silent,
+    /// A song was sent to it, and doesn't play yet
+    SongOnItsWay,
+    Playing,
 }
 
 /// Where a [`Command::RenameSpeaker`] stands
@@ -270,6 +284,17 @@ pub enum Command {
     /// Undo the last queue edit (play next, add, remove, move, clear)
     Undo,
     Stop,
+    /// Play these Spotify songs, in this order, on this Mac's speaker,
+    /// whichever device is active: the first from `position_ms`. Only the
+    /// mixed player sends it ([`crate::local_files::mixed_player`]), which
+    /// keeps the queue, shuffle and repeat itself.
+    PlayHere { tracks: Vec<Track>, position_ms: u32 },
+    /// Pause this Mac's speaker, and take back a play it hasn't started.
+    /// Another device plays on. `restart`: it didn't obey, so start it
+    /// again, which stops it for sure.
+    SilenceSpeaker { restart: bool },
+    /// This Mac's speaker's volume, whichever device plays
+    SpeakerVolume(f32),
     /// Move playback to this Connect device (the device picker; Spotify
     /// Connect playback only)
     Transfer(String),
@@ -312,6 +337,8 @@ pub(crate) enum Input {
     Backend(BackendEvent),
     /// Something outside changed (the cluster, the speaker)
     Wake,
+    /// From the local song with this number
+    LocalSong(u64, markify_local_files::player::PlayerEvent),
 }
 
 #[derive(Clone)]
@@ -379,7 +406,7 @@ impl Player {
     }
 }
 
-fn seed() -> u64 {
+pub(crate) fn seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
 }
 
@@ -402,7 +429,7 @@ impl Worker {
                 }
                 Ok(Input::Command(c)) => self.command(c),
                 Ok(Input::Backend(e)) => self.event(e),
-                Ok(Input::Wake) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(Input::Wake | Input::LocalSong(..)) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.backend.stop();
                     return;
@@ -606,8 +633,10 @@ impl Worker {
                     s.can_undo = false;
                 });
             }
+            Command::PlayHere { tracks, .. } => self.command(Command::PlayContext { context_uri: None, tracks, index: 0 }),
+            Command::SpeakerVolume(v) => self.command(Command::Volume(v)),
             // Spotify Connect's; the local queue has one device
-            Command::Transfer(_) | Command::RenameSpeaker { .. } | Command::Shutdown => {}
+            Command::SilenceSpeaker { .. } | Command::Transfer(_) | Command::RenameSpeaker { .. } | Command::Shutdown => {}
         }
     }
 
@@ -751,7 +780,7 @@ impl Backend for SimBackend {
 
 /// Whether an undo snapshot belongs where the queue is now: the same song
 /// in the same context
-fn same_spot(a: &Queue, b: &Queue) -> bool {
+pub(crate) fn same_spot(a: &Queue, b: &Queue) -> bool {
     // Nothing playing is no spot: an edit made then can't come back later
     a.current().is_some() && a.current().map(|t| &t.uri) == b.current().map(|t| &t.uri) && a.context_uri == b.context_uri
 }

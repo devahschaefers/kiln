@@ -9,6 +9,7 @@ pub mod deadline;
 pub mod engine;
 pub mod fixture;
 pub mod live_player;
+pub mod local_files;
 pub mod model;
 pub mod player;
 pub mod queue;

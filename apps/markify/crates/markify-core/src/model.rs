@@ -15,6 +15,9 @@ pub enum Art {
     /// Four album covers in a 2×2 grid (left to right, top to bottom): a
     /// playlist with no cover of its own, the way Spotify's apps draw one
     Mosaic(Vec<String>),
+    /// The picture in a music file's tags (a file on this Mac, never sent
+    /// anywhere). One without a picture shows as no cover.
+    InFile(std::path::PathBuf),
 }
 
 impl Art {

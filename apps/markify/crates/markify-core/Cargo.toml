@@ -14,6 +14,10 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
+# The owner's own music files: which there are, and playing them
+markify-local-files = { path = "../markify-local-files" }
+# Sound for them (what librespot-playback uses too)
+rodio = { version = "0.21", default-features = false, features = ["playback"] }
 # The live layer: librespot session and player, the Web API, artwork
 librespot-core = { version = "0.8.0", default-features = false, features = ["native-tls"] }
 librespot-protocol = "0.8.0"
@@ -32,3 +36,5 @@ libc = "0.2"
 
 [dev-dependencies]
 env_logger = "0.11"
+markify-local-files = { path = "../markify-local-files", features = ["synthetic"] }
+tempfile = "3"

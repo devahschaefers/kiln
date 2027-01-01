@@ -19,6 +19,11 @@ pub enum Ears {
 /// A silent MP3: ID3v2.4 tags, then 128 kbit/s MPEG-1 Layer III frames whose
 /// side info is all zeros, and no Xing header
 pub fn write_mp3(path: &Path, tags: Option<SongTags>, seconds: f64, sample_rate: u32, ears: Ears) -> PathBuf {
+    write_mp3_with_cover(path, tags, seconds, sample_rate, ears, None)
+}
+
+/// `cover` is a PNG file's bytes
+pub fn write_mp3_with_cover(path: &Path, tags: Option<SongTags>, seconds: f64, sample_rate: u32, ears: Ears, cover: Option<&[u8]>) -> PathBuf {
     let mut bytes = Vec::new();
     if let Some(tags) = tags {
         let mut frames = Vec::new();
@@ -30,6 +35,15 @@ pub fn write_mp3(path: &Path, tags: Option<SongTags>, seconds: f64, sample_rate:
             frames.extend(synchsafe(text.len() as u32 + 1));
             frames.extend([0, 0, 3]); // flags, then "UTF-8"
             frames.extend(text.as_bytes());
+        }
+        if let Some(png) = cover {
+            // Encoding, type, "front cover", no description
+            let head = b"\x03image/png\x00\x03\x00";
+            frames.extend(b"APIC");
+            frames.extend(synchsafe((head.len() + png.len()) as u32));
+            frames.extend([0, 0]);
+            frames.extend(head);
+            frames.extend(png);
         }
         bytes.extend(b"ID3\x04\x00\x00");
         bytes.extend(synchsafe(frames.len() as u32));

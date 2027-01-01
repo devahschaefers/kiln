@@ -31,7 +31,7 @@ use super::queue::{self, Edit, KeyedEdit};
 use super::volume::Sent;
 use super::{view, Connect, Snapshot, RESOLVE_NEXT};
 use crate::model::{Track, LIKED_SONGS};
-use crate::player::{Command, DeviceChoice, Input, Player, PlayerState, Rename, RestartNow};
+use crate::player::{Command, DeviceChoice, Input, Player, PlayerState, Rename, RestartNow, SpeakerActivity};
 use crate::queue::Repeat;
 use crate::soloist::SpeakerName;
 use std::collections::HashMap;
@@ -177,6 +177,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, on_change: impl Fn(
             waiting: None,
             received: 0,
             queue_refused: false,
+            plays_here: 0,
             running_seq: 0,
             add_landed: false,
             own_said: None,
@@ -312,6 +313,7 @@ fn needs_cluster(c: &Command) -> bool {
     matches!(
         c,
         Command::PlayContext { .. }
+            | Command::PlayHere { .. }
             | Command::PlayIn { .. }
             | Command::Play
             | Command::Toggle
@@ -373,7 +375,13 @@ fn resumes(c: &Command) -> bool {
 fn is_start(c: &Command) -> bool {
     matches!(
         c,
-        Command::PlayContext { .. } | Command::PlayIn { .. } | Command::Play | Command::Toggle | Command::Resume { .. } | Command::PlayQueued(_)
+        Command::PlayContext { .. }
+            | Command::PlayHere { .. }
+            | Command::PlayIn { .. }
+            | Command::Play
+            | Command::Toggle
+            | Command::Resume { .. }
+            | Command::PlayQueued(_)
     )
 }
 
@@ -438,6 +446,8 @@ struct Worker {
     received: u64,
     /// The last of them was refused ([`PlayerState::queue_refused`])
     queue_refused: bool,
+    /// See [`PlayerState::plays_here`]
+    plays_here: u64,
     /// The queue command being run (its number), for the edits it makes
     running_seq: u64,
     /// An add_to_queue whose answer failed showed up in Spotify's queue
@@ -542,7 +552,7 @@ impl Worker {
                     self.pump_edits();
                     self.publish();
                 }
-                Ok(Input::Backend(_)) => {}
+                Ok(Input::Backend(_) | Input::LocalSong(..)) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     self.watch_liked();
                     let retried = self.watch_start();
@@ -793,6 +803,8 @@ impl Worker {
         }
         s.rename = self.rename();
         s.speaker_name = self.speaker.as_ref().map(|speaker| speaker.state().name);
+        s.speaker_activity = self.speaker_activity(&snap, &own);
+        s.plays_here = self.plays_here;
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
         // say so once Markify gives up on it
@@ -871,6 +883,20 @@ impl Worker {
             && cluster.and_then(|c| c.active_playback()).is_some_and(|p| p.is_running());
         if runs_here && snap.pushes > song.pushes || song.since.elapsed() >= ARRIVES {
             self.on_its_way_here = None;
+        }
+    }
+
+    fn speaker_activity(&self, snap: &Snapshot, own: &Own) -> SpeakerActivity {
+        let Some(speaker) = self.speaker.as_ref().map(|s| s.state()) else { return SpeakerActivity::Silent };
+        let cluster = snap.cluster.as_ref();
+        let shown_playing = own.id().is_some_and(|id| cluster.and_then(|c| c.active_device_id.as_deref()) == Some(id))
+            && cluster.and_then(|c| c.active_playback()).is_some_and(|p| p.is_running());
+        if speaker.playing || shown_playing {
+            SpeakerActivity::Playing
+        } else if self.on_its_way_here.is_some() {
+            SpeakerActivity::SongOnItsWay
+        } else {
+            SpeakerActivity::Silent
         }
     }
 
@@ -1039,6 +1065,26 @@ impl Worker {
         }
     }
 
+    /// As [`Worker::gate`], for [`Command::PlayHere`]: what's active
+    /// elsewhere doesn't matter
+    fn gate_here(&mut self, snap: &Snapshot) -> Gate {
+        if !current(snap) {
+            return Gate::Wait { fresh: false };
+        }
+        match self.own(snap.cluster.as_ref()) {
+            Own::Found { .. } => Gate::Go,
+            Own::Unseen if self.speaker.as_ref().is_some_and(|s| s.state().restartable()) => Gate::Wait { fresh: true },
+            Own::Unseen => Gate::Fail(self.no_device()),
+        }
+    }
+
+    fn gate_for(&mut self, command: &Command, snap: &Snapshot) -> Gate {
+        match command {
+            Command::PlayHere { .. } => self.gate_here(snap),
+            _ => self.gate(snap),
+        }
+    }
+
     /// Commands that waited for a current cluster: run them against it, or
     /// say they couldn't
     fn try_waiting(&mut self) {
@@ -1199,8 +1245,8 @@ impl Worker {
     fn try_pending(&mut self) {
         let Some(p) = self.pending.take() else { return };
         let snap = self.snapshot();
-        match self.gate(&snap) {
-            Gate::Go => self.command(p.command),
+        match self.gate_for(&p.command, &snap) {
+            Gate::Go => self.dispatch(p.command, None),
             Gate::Wait { fresh } => {
                 let waited = p.since.elapsed();
                 if !fresh && waited >= FRESH && !snap.checking {
@@ -1221,6 +1267,9 @@ impl Worker {
     /// A command from the app (queue edits are counted, see
     /// [`PlayerState::queue_settled`])
     fn command(&mut self, command: Command) {
+        if matches!(command, Command::PlayHere { .. }) {
+            self.plays_here += 1;
+        }
         let seq = command.is_queue_edit().then(|| {
             self.queue_refused = false;
             self.received += 1;
@@ -1280,13 +1329,13 @@ impl Worker {
             return;
         }
         // A play waits until Markify knows where playback is
-        if matches!(command, Command::PlayContext { .. } | Command::PlayIn { .. } | Command::Play | Command::PlayQueued(_)) {
+        if matches!(command, Command::PlayContext { .. } | Command::PlayHere { .. } | Command::PlayIn { .. } | Command::Play | Command::PlayQueued(_)) {
             let starts = match &command {
                 Command::PlayQueued(_) => snap.cluster.as_ref().and_then(|c| c.active_playback()).is_none(),
                 _ => true,
             };
             if starts {
-                match self.gate(&snap) {
+                match self.gate_for(&command, &snap) {
                     Gate::Go => {}
                     Gate::Wait { fresh } => {
                         self.error = None;
@@ -1366,6 +1415,55 @@ impl Worker {
                 self.volume = v;
                 if let Some(sp) = &mut self.speaker {
                     sp.set_volume(v);
+                }
+            }
+            Command::PlayHere { tracks, position_ms } => {
+                let Some(to) = self.own(cluster.as_ref()).id().map(str::to_string) else {
+                    self.error = Some(self.no_device());
+                    return;
+                };
+                let Some(first) = tracks.first() else { return };
+                for t in &tracks {
+                    self.known.insert(t.uri.clone(), t.clone());
+                }
+                self.held.clear();
+                self.edits.clear();
+                self.undo.clear();
+                let skip_to = SkipTo { index: Some(0), uri: Some(first.uri.clone()), uid: None };
+                let list = uris(&tracks);
+                self.list = Some((None, list.clone()));
+                self.send(&to, Cc::Play { context: PlayContext::Tracks(list), skip_to, seek_ms: position_ms });
+                // The songs are in order already, and what repeats isn't
+                // Spotify's to say
+                let last = cluster.as_ref().and_then(|c| c.playback.as_ref());
+                if last.is_some_and(|p| p.shuffle || p.repeat_context || p.repeat_track) {
+                    if cluster.as_ref().and_then(|c| c.device(&to)).is_some_and(|d| d.set_options) {
+                        self.send(&to, Cc::SetOptions { shuffle: Some(false), repeat_context: Some(false), repeat_track: Some(false) });
+                    } else {
+                        for c in [Cc::Shuffle(false), Cc::RepeatContext(false), Cc::RepeatTrack(false)] {
+                            self.send(&to, c);
+                        }
+                    }
+                }
+            }
+            Command::SilenceSpeaker { restart } => {
+                self.take_back_starts();
+                let Some(to) = self.own(cluster.as_ref()).id().map(str::to_string) else { return };
+                let activity = self.speaker_activity(&snap, &Own::Found(to.clone()));
+                if activity == SpeakerActivity::Silent {
+                    return;
+                }
+                if restart {
+                    self.on_its_way_here = None;
+                    self.revive("it has to stop playing and doesn't");
+                } else {
+                    self.send(&to, Cc::Pause);
+                }
+            }
+            Command::SpeakerVolume(v) => {
+                self.volume = v.clamp(0., 1.);
+                if let Some(sp) = &mut self.speaker {
+                    sp.set_volume(self.volume);
                 }
             }
             Command::RenameSpeaker { name, even_if_playing } => {

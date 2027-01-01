@@ -110,7 +110,7 @@ fn plays(file: &MusicFile) -> Result<()> {
     let (told, events) = std::sync::mpsc::channel();
     let middle = file.length / 2;
     let near_the_end = file.length.saturating_sub(Duration::from_secs(1));
-    let player = LocalPlayer::start(&file.path, middle, true, Unpaced, move |event| drop(told.send(event)))?;
+    let player = LocalPlayer::start(&file.path, middle, true, || Unpaced, move |event| drop(told.send(event)))?;
     let PlayerEvent::Paused { position } = next(&events)? else { bail!("didn't start paused") };
     if position.abs_diff(middle) > Duration::from_millis(1) {
         bail!("started in the wrong place");

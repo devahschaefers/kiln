@@ -215,6 +215,23 @@ impl FakeSpotify {
         self.with(|w| w.frozen_ms = None);
     }
 
+    /// Songs end and the next one starts by itself, as on a real device,
+    /// for as long as the fake lives
+    pub fn play_through(&self) {
+        let world = Arc::downgrade(&self.world);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let Some(world) = world.upgrade() else { return };
+            let mut w = world.lock().unwrap_or_else(|e| e.into_inner());
+            let over = w.play.as_ref().is_some_and(|p| p.playing && w.position(p) >= w.duration(&p.current.uri));
+            if over {
+                w.skip_next(None);
+                let id = w.active.clone().unwrap_or_default();
+                w.push(&id);
+            }
+        });
+    }
+
     /// Commands fail with `why` until called with None
     pub fn refuse_commands(&self, why: Option<&str>) {
         self.with(|w| w.refuse = why.map(str::to_string));

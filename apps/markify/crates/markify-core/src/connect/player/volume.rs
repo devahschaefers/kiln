@@ -81,20 +81,43 @@ fn the_slider_moves_the_phones_volume_and_not_the_macs() {
 /// out, and the last value is the one it ends on
 #[test]
 fn a_drag_is_throttled_and_its_last_value_goes() {
+    const DRAG: Duration = Duration::from_millis(1_500);
     let rig = rig(|_| {});
-    for i in 0..=150 {
-        rig.player.send(Command::Volume(i as f32 / 200.));
+    let started = Instant::now();
+    let mut steps = 0;
+    // By the clock: a busy machine makes the steps fewer, not the drag longer
+    while started.elapsed() < DRAG {
+        rig.player.send(Command::Volume(started.elapsed().as_secs_f32() / 2.));
+        steps += 1;
         std::thread::sleep(Duration::from_millis(10));
     }
-    rig.sent(0.75);
+    rig.player.send(Command::Volume(0.8));
+    rig.sent(0.8);
+    let took = started.elapsed();
     let sent = rig.fake.volumes();
-    assert!(sent.len() >= 4 && sent.len() <= 14, "{} requests for 151 steps", sent.len());
+    let most = (took.as_millis() / EVERY.as_millis()) as usize + 1;
+    assert!(sent.len() >= 4 && sent.len() <= most, "{} requests for {steps} steps in {took:?}", sent.len());
     for w in sent.windows(2) {
         assert!(w[1].2.duration_since(w[0].2) >= EVERY - Duration::from_millis(5), "too close together");
         assert!(w[1].1 > w[0].1, "in order");
     }
     std::thread::sleep(EVERY * 3);
     assert_eq!(rig.fake.volumes().len(), sent.len(), "nothing after the last");
+}
+
+/// However many steps a drag has, one request is out and one value waits:
+/// exactly two requests, whatever the machine's speed
+#[test]
+fn a_whole_drag_during_one_request_is_one_more() {
+    let rig = rig(|f| f.volume_takes(Duration::from_millis(1_000)));
+    rig.player.send(Command::Volume(0.01));
+    rig.sent(0.01);
+    for i in 0..=150 {
+        rig.player.send(Command::Volume(i as f32 / 200.));
+    }
+    rig.sent(0.75);
+    std::thread::sleep(EVERY * 3);
+    assert_eq!(rig.fake.volumes().iter().map(|r| r.1).collect::<Vec<_>>(), [wire(0.01), wire(0.75)]);
 }
 
 /// A slow answer holds the next request back; only the newest value goes then

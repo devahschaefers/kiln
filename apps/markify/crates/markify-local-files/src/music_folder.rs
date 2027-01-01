@@ -5,6 +5,7 @@
 use crate::audio_file::AudioFile;
 use crate::song_uri::LocalSongUri;
 use anyhow::{anyhow, Context, Result};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
@@ -88,6 +89,8 @@ pub struct MusicFolder {
     pub files: Vec<MusicFile>,
     /// Music that can't be played, and why
     pub left_out: Vec<(PathBuf, String)>,
+    /// Places in `files`, by [`plain`] title
+    by_title: HashMap<String, Vec<usize>>,
 }
 
 impl MusicFolder {
@@ -98,10 +101,13 @@ impl MusicFolder {
         }
         let mut folder = MusicFolder { root: root.to_path_buf(), ..Default::default() };
         folder.visit(root).with_context(|| {
-            format!("reading {} (macOS may be blocking Terminal: System Settings, Privacy & Security, Files and Folders)", root.display())
+            format!("reading {} (macOS may be blocking this app: System Settings, Privacy & Security, Files and Folders)", root.display())
         })?;
         folder.files.sort_by(|a, b| a.path.cmp(&b.path));
         folder.left_out.sort();
+        for (i, file) in folder.files.iter().enumerate() {
+            folder.by_title.entry(plain(&file.title)).or_default().push(i);
+        }
         Ok(folder)
     }
 
@@ -140,7 +146,7 @@ impl MusicFolder {
 
     pub fn find(&self, spotify_uri: &str) -> FileMatch<'_> {
         let Some(wanted) = LocalSongUri::parse(spotify_uri) else { return FileMatch::NotALocalUri };
-        let exact: Vec<&MusicFile> = self.files.iter().filter(|f| f.uri == spotify_uri).collect();
+        let exact: Vec<&MusicFile> = self.titled(&wanted.title).filter(|f| f.uri == spotify_uri).collect();
         match exact.as_slice() {
             [] => {}
             [file] => return FileMatch::Exact(file),
@@ -148,11 +154,9 @@ impl MusicFolder {
         }
 
         let fits: Vec<&MusicFile> = self
-            .files
-            .iter()
+            .titled(&wanted.title)
             .filter(|f| {
-                same_text(&f.title, &wanted.title)
-                    && shares_an_artist(&f.artist, &wanted.artist)
+                shares_an_artist(&f.artist, &wanted.artist)
                     && same_text_or_untagged(&f.album, &wanted.album)
                     && f.length.as_secs().abs_diff(wanted.seconds) <= LENGTH_TOLERANCE_S
             })
@@ -180,11 +184,14 @@ impl MusicFolder {
         }
     }
 
+    fn titled(&self, title: &str) -> impl Iterator<Item = &MusicFile> {
+        self.by_title.get(&plain(title)).into_iter().flatten().map(|&i| &self.files[i])
+    }
+
     /// For a missing match: the files with that title, and what's wrong with them
     pub fn same_title(&self, spotify_uri: &str) -> Vec<String> {
         let Some(wanted) = LocalSongUri::parse(spotify_uri) else { return Vec::new() };
-        let same = self.files.iter().filter(|f| same_text(&f.title, &wanted.title));
-        same.take(3).map(|f| format!("{} has the title, but is by {:?}, on {:?}, {} s long", f.path.display(), f.artist, f.album, f.length.as_secs())).collect()
+        self.titled(&wanted.title).take(3).map(|f| format!("{} has the title, but is by {:?}, on {:?}, {} s long", f.path.display(), f.artist, f.album, f.length.as_secs())).collect()
     }
 }
 
@@ -196,8 +203,11 @@ fn shares_an_artist(a: &str, b: &str) -> bool {
 
 /// Equal but for case, spacing and how accents are composed
 fn same_text(a: &str, b: &str) -> bool {
-    let plain = |s: &str| s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     plain(a) == plain(b)
+}
+
+fn plain(s: &str) -> String {
+    s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn same_text_or_untagged(a: &str, b: &str) -> bool {

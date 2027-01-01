@@ -4632,10 +4632,13 @@ dependencies = [
  "librespot-playback",
  "librespot-protocol",
  "log",
+ "markify-local-files",
  "protobuf",
+ "rodio",
  "serde",
  "serde_json",
  "sha1",
+ "tempfile",
  "tokio",
  "tungstenite",
 ]

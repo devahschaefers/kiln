@@ -66,6 +66,13 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     Some(imageops::resize(&square, px, px, filter))
 }
 
+/// The picture in a music file's tags, at `px`×`px` (reads the file: not
+/// on the UI's thread)
+pub fn in_file(path: &std::path::Path, px: u32) -> Option<RgbaImage> {
+    let picture = markify_local_files::audio_file::embedded_picture(path).inspect_err(|e| log::debug!("[local] no picture: {e:#}")).ok()??;
+    decode(&picture, px)
+}
+
 /// The side of a cover the owner picks for a playlist, at most
 const COVER_SIDE: u32 = 640;
 /// Its JPEG, at most: what Spotify documents for playlist covers (256 KB,
@@ -170,6 +177,12 @@ impl Artwork {
     /// start getting it and call `done` when it's ready (on a fetcher
     /// thread). Generated fixture art and missing art answer `None`.
     pub fn get(&self, art: &Art, px: u32, done: Done) -> Option<Arc<RgbaImage>> {
+        if let Art::InFile(path) = art {
+            let path = path.clone();
+            // Quick enough for a thread of its own; the UI keeps the result
+            std::thread::spawn(move || done(in_file(&path, px).map(Arc::new)));
+            return None;
+        }
         let Some(url) = pick(art, px).map(str::to_string) else {
             done(None);
             return None;
