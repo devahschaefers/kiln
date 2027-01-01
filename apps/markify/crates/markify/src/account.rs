@@ -34,6 +34,7 @@ use kiln_ui::{ModalPanel, Scrim};
 use markify_core::player::{Command, Player, PlayerState, SimBackend};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// How long edits made just before signing out (or quitting) may take to
@@ -74,11 +75,6 @@ impl Dirs {
     /// Mac's, whoever is signed in)
     pub fn local_files_folder(&self) -> PathBuf {
         self.support.join("local-files-folder")
-    }
-
-    /// Where a sign-in under way keeps what it has until it's whole
-    pub fn staged_sign_in(&self) -> PathBuf {
-        self.support.join("signing-in")
     }
 
     fn marker(&self) -> PathBuf {
@@ -160,12 +156,40 @@ fn named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
     entries.filter(|e| names.iter().any(|n| e.file_name().to_string_lossy().starts_with(n))).map(|e| e.path()).collect()
 }
 
+/// Where one sign-in keeps what it has until it's whole. Each has a folder
+/// of its own, which goes with it: one that was cancelled may take a moment
+/// to end, and must not reach into the next.
+pub struct StagedSignIn(PathBuf);
+
+/// How the folders' names start
+const STAGED: &str = "signing-in";
+
+impl StagedSignIn {
+    pub fn new(dirs: &Dirs) -> StagedSignIn {
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        let attempt = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        StagedSignIn(dirs.support.join(format!("{STAGED}-{}-{attempt}", std::process::id())))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StagedSignIn {
+    fn drop(&mut self) {
+        let _ = remove(&self.0);
+    }
+}
+
 /// At launch: a sign-out that didn't finish is finished before anything
 /// reads the account. A sign-in made since then (Markify wasn't running to
 /// notice it) stays.
 pub fn finish_interrupted(dirs: &Dirs) {
-    // (Nor does a sign-in that never finished)
-    let _ = remove(&dirs.staged_sign_in());
+    // Sign-ins that Markify quit or died in
+    for staged in named(&dirs.support, &[STAGED]) {
+        let _ = remove(&staged);
+    }
     let time = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified());
     let Ok(marked) = time(dirs.marker()) else { return };
     log::info!("finishing a sign-out that was interrupted");
@@ -200,8 +224,8 @@ pub struct Leaving {
     player: Player,
     sync: Option<SyncRun>,
     account: Account,
-    /// A new sign-in to go on with (`Dirs::staged_sign_in`), and not none
-    signed_in: Option<PathBuf>,
+    /// A new sign-in to go on with, and not none
+    signed_in: Option<StagedSignIn>,
 }
 
 impl Leaving {
@@ -211,7 +235,7 @@ impl Leaving {
     pub fn run(self) -> io::Result<()> {
         let Leaving { player, mut sync, account, signed_in } = self;
         let Account { dirs, close } = account;
-        let stays = signed_in.as_ref().is_some_and(|staged| markify_core::sign_in::same_account(&dirs.support, staged));
+        let stays = signed_in.as_ref().is_some_and(|staged| markify_core::sign_in::same_account(&dirs.support, staged.folder()));
         if stays {
             log::info!("signed in to the same account again");
         } else if let Err(e) = std::fs::create_dir_all(&dirs.support).and_then(|_| std::fs::write(dirs.marker(), b"")) {
@@ -241,7 +265,7 @@ impl Leaving {
             }
         }
         if let Some(staged) = signed_in {
-            crate::sign_in::keep(&staged, &dirs)?;
+            crate::sign_in::keep(staged, &dirs)?;
             log::info!("signed in");
         } else {
             log::info!("signed out");
@@ -414,8 +438,8 @@ impl MarkifyApp {
         matches!(self.sign_out, Some(SignOutStep::Leaving | SignOutStep::Renewing))
     }
 
-    /// Go on with the sign-in at `staged` instead of the one there is
-    pub(crate) fn leave_for(&mut self, staged: PathBuf, cx: &mut Context<Self>) {
+    /// Go on with the sign-in in `staged` instead of the one there is
+    pub(crate) fn leave_for(&mut self, staged: StagedSignIn, cx: &mut Context<Self>) {
         self.sign_out = Some(SignOutStep::Renewing);
         self.keep_speaker_volume();
         self.lyrics_open = false;
@@ -423,8 +447,8 @@ impl MarkifyApp {
     }
 
     /// End everything and delete the account's files, on a thread; then go
-    /// on signed out, or with the new sign-in at `signed_in`
-    fn leave(&mut self, signed_in: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// on signed out, or with the new sign-in in `signed_in`
+    fn leave(&mut self, signed_in: Option<StagedSignIn>, cx: &mut Context<Self>) {
         let Some(account) = self.account.take() else { return };
         let lost = match (self.writes.busy(), self.library.liking.is_empty()) {
             (true, _) => Some("Some playlist changes didn't reach Spotify"),

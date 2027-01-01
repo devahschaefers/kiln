@@ -8,8 +8,10 @@ use crate::session::{self, Mode, Problem};
 use crate::sign_in::{SignInMeans, SignInStep};
 use markify_core::fixture::Fixture;
 use markify_core::sign_in::{pretend, Accounts, Answer, PkceCodeVerifier, SignInError};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Signs in whoever it's told to, as librespot keeps it
@@ -40,6 +42,10 @@ struct Desk {
 impl Desk {
     /// `account`: who was signed in (None: nobody); `now`: who signs in
     fn new(account: Option<&str>, now: &'static str, answers: Vec<pretend::BrowserAnswer>) -> Desk {
+        Desk::over(account, Arc::new(As(now)), answers)
+    }
+
+    fn over(account: Option<&str>, accounts: Arc<dyn Accounts>, answers: Vec<pretend::BrowserAnswer>) -> Desk {
         let root = tempfile::tempdir().unwrap();
         let dirs = Dirs::within(root.path());
         std::fs::create_dir_all(&dirs.support).unwrap();
@@ -53,7 +59,7 @@ impl Desk {
         let has_account = account.is_some();
         let run = Run::with(move |start| {
             let means = SignInMeans {
-                accounts: Arc::new(As(now)),
+                accounts,
                 open_page: Arc::new(move |page| pretend::visit(page, answers[count.fetch_add(1, Ordering::SeqCst)])),
                 dirs: Some(kept.clone()),
                 start: Arc::new(|| session::fixture_over(Arc::new(Fixture::generate(1)))),
@@ -155,4 +161,75 @@ fn another_account_starts_without_the_first_ones_files() {
     d.wait_signed_in();
     assert_eq!(d.files(), ["credentials.json", "local-files-folder"]);
     assert!(std::fs::read_to_string(d.dirs.credentials()).unwrap().contains("ben"));
+}
+
+/// Logs in one after another, each as the next name, and holds every login
+/// until it's let go: also one that was cancelled, as librespot may
+struct Held {
+    logins: Mutex<Vec<Login>>,
+}
+
+struct Login {
+    name: &'static str,
+    /// Its credentials are written in this folder
+    wrote: Sender<PathBuf>,
+    go_on: Receiver<()>,
+}
+
+impl Accounts for Held {
+    fn exchange(&self, code: String, verifier: PkceCodeVerifier, redirect: String) -> Answer<'_, String> {
+        pretend::Accounts.exchange(code, verifier, redirect)
+    }
+    fn log_in<'a>(&'a self, _: String, staged: &'a Path) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let login = self.logins.lock().unwrap().remove(0);
+            std::fs::write(staged.join("credentials.json"), kept_for(login.name))?;
+            login.wrote.send(staged.into())?;
+            // Nothing else runs here meanwhile, so it can't be cut short
+            login.go_on.recv()?;
+            Ok(())
+        })
+    }
+}
+
+/// The first sign-in ends after it was cancelled, while the second has its
+/// credentials already: neither its folder nor its end reaches the second
+#[::core::prelude::v1::test]
+fn a_cancelled_sign_in_that_ends_late_leaves_the_next_one_alone() {
+    for account in [None, Some("ann")] {
+        let hold = |name| {
+            let ((wrote, written), (go, go_on)) = (channel(), channel());
+            (Login { name, wrote, go_on }, written, go)
+        };
+        let ((first, first_wrote, first_goes), (second, second_wrote, second_goes)) = (hold("first"), hold("ann"));
+        let mut d = Desk::over(account, Arc::new(Held { logins: Mutex::new(vec![first, second]) }), vec![Yes, Yes]);
+        let soon = Duration::from_secs(10);
+        d.sign_in();
+        let first_folder = first_wrote.recv_timeout(soon).unwrap();
+        d.run.act(|app, _, cx| app.cancel_sign_in(cx));
+        d.sign_in();
+        let second_folder = second_wrote.recv_timeout(soon).unwrap();
+        assert_ne!(first_folder, second_folder);
+
+        first_goes.send(()).unwrap();
+        let until = std::time::Instant::now() + soon;
+        while first_folder.exists() {
+            assert!(std::time::Instant::now() < until, "the first cleans up after itself");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // What it came to has reached the window, if it ever does
+        for _ in 0..20 {
+            d.run.wait_for("any", |_| true);
+        }
+        assert!(d.run.act(|app, _, _| matches!(app.sign_in, SignInStep::InBrowser(_))), "the second still waits");
+        assert_eq!(std::fs::read_to_string(second_folder.join("credentials.json")).unwrap(), kept_for("ann"));
+        if account.is_some() {
+            assert!(!d.closed.load(Ordering::SeqCst) && d.dirs.credentials().exists(), "the sign-in there was goes on");
+        }
+
+        second_goes.send(()).unwrap();
+        d.wait_signed_in();
+        assert_eq!(std::fs::read_to_string(d.dirs.credentials()).unwrap(), kept_for("ann"));
+        assert!(!second_folder.exists());
+    }
 }

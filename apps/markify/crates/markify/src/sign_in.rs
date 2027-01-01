@@ -8,7 +8,7 @@
 //! turns out to be another account does the old one's library go first, as
 //! a sign-out clears it.
 
-use crate::account::{Dirs, Next};
+use crate::account::{Dirs, Next, StagedSignIn};
 use crate::app::*;
 use crate::session::{Problem, Start};
 use gpui_kit::*;
@@ -17,7 +17,6 @@ use hearth::widgets::*;
 use hearth::zoom::px;
 use markify_core::session::Closer;
 use markify_core::sign_in::{self, Accounts, SignInError};
-use std::path::Path;
 use std::sync::Arc;
 
 /// Shows a page in the owner's browser
@@ -53,18 +52,16 @@ pub fn open_in_browser(page: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Put a finished sign-in (`staged`) where Markify keeps it
-pub fn keep(staged: &Path, dirs: &Dirs) -> std::io::Result<()> {
-    let credentials = staged.join("credentials.json");
+/// Put a finished sign-in where Markify keeps it
+pub fn keep(staged: StagedSignIn, dirs: &Dirs) -> std::io::Result<()> {
+    let credentials = staged.folder().join("credentials.json");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::create_dir_all(&dirs.support)?;
-    std::fs::rename(credentials, dirs.credentials())?;
-    let _ = std::fs::remove_dir_all(staged);
-    Ok(())
+    std::fs::rename(credentials, dirs.credentials())
 }
 
 impl MarkifyApp {
@@ -82,10 +79,12 @@ impl MarkifyApp {
         self.sign_in = SignInStep::InBrowser(cancel.clone());
         cx.notify();
         let (tx, rx) = futures::channel::oneshot::channel();
-        let (accounts, open_page, staged) = (means.accounts, means.open_page, dirs.staged_sign_in());
-        let (ended, folder) = (cancel.clone(), staged.clone());
+        let (accounts, open_page, ended) = (means.accounts, means.open_page, cancel.clone());
+        let staged = StagedSignIn::new(&dirs);
         let thread = std::thread::Builder::new().name("markify-sign-in".into()).spawn(move || {
-            let _ = tx.send(sign_in::run(&*accounts, |page| open_page(page), &folder, &ended, sign_in::PATIENCE));
+            let result = sign_in::run(&*accounts, |page| open_page(page), staged.folder(), &ended, sign_in::PATIENCE);
+            // (With nobody left to take it, it goes here)
+            let _ = tx.send(result.map(|()| staged));
         });
         if let Err(e) = thread {
             self.sign_in = SignInStep::Failed(SignInError::Browser(e.to_string()));
@@ -93,16 +92,10 @@ impl MarkifyApp {
         }
         self.push_task(cx.spawn(async move |this, cx| {
             let result = rx.await.unwrap_or(Err(SignInError::Cancelled));
-            let taken = this.update(cx, |this, cx| {
-                // Cancelled at the last moment
-                let result = if cancel.is_closed() { Err(SignInError::Cancelled) } else { result };
-                let in_time = result.is_ok();
-                this.sign_in_ended(result, &dirs, cx);
-                in_time
-            });
-            // The window is gone, or didn't want it any more
-            if !matches!(taken, Ok(true)) {
-                let _ = std::fs::remove_dir_all(staged);
+            // Once it's cancelled, what comes of it is nobody's: another may
+            // be under way
+            if !cancel.is_closed() {
+                this.update(cx, |this, cx| this.sign_in_ended(result, &dirs, cx)).ok();
             }
         }));
     }
@@ -115,29 +108,27 @@ impl MarkifyApp {
         }
     }
 
-    fn sign_in_ended(&mut self, result: Result<(), SignInError>, dirs: &Dirs, cx: &mut Context<Self>) {
+    fn sign_in_ended(&mut self, result: Result<StagedSignIn, SignInError>, dirs: &Dirs, cx: &mut Context<Self>) {
         cx.notify();
-        if let Err(e) = result {
-            // (Cancelled, a new one may be under way already)
-            if e != SignInError::Cancelled {
+        let staged = match result {
+            Ok(staged) => staged,
+            Err(e) => {
                 // With the library on screen there's only a line for it
                 if self.signed_out().is_none() && !self.library.is_blank() {
                     self.show_toast(e.to_string(), false, cx);
                 }
                 self.sign_in = SignInStep::Failed(e);
+                return;
             }
-            return;
-        }
+        };
         self.sign_in = SignInStep::NotAsked;
-        let staged = dirs.staged_sign_in();
         // A run that had an account ends first, off this thread
         if self.account.is_some() {
             return self.leave_for(staged, cx);
         }
         crate::account::finish_sign_out(dirs);
-        if let Err(e) = keep(&staged, dirs) {
+        if let Err(e) = keep(staged, dirs) {
             log::warn!("[sign-in] it can't be kept: {e}");
-            let _ = std::fs::remove_dir_all(staged);
             self.sign_in = SignInStep::Failed(SignInError::Spotify(e.to_string()));
             return;
         }
