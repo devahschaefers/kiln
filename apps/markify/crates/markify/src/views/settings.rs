@@ -159,7 +159,8 @@ impl MarkifyApp {
             RestartNow::CutsOffASong if playing_here => {
                 (format!("A song is playing, so {when}"), Some(RenameNow { label: "Stop the song and rename", even_if_playing: true }))
             }
-            RestartNow::CutsOffASong => (format!("A song may be about to play, so {when}"), Some(RenameNow { label: "Rename anyway", even_if_playing: true })),
+            // About to play, or playing while Markify is out of touch with Spotify
+            RestartNow::CutsOffASong => (format!("A song may be playing, so {when}"), Some(RenameNow { label: "Stop any song and rename", even_if_playing: true })),
             RestartNow::CutsNothingOff => (when, Some(RenameNow { label: "Rename now", even_if_playing: false })),
             RestartNow::IsImpossible => (format!("“{name}” takes effect once playback works again."), None),
         })

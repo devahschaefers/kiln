@@ -360,6 +360,44 @@ fn a_refused_song_is_never_said_to_be_queued() {
     assert_eq!(on.run.toast(), refusal);
 }
 
+/// Nor is it when the app only hears of it once the held song has gone out,
+/// and the refusal's error with it
+#[::core::prelude::v1::test]
+fn a_refusal_heard_of_late_is_still_one() {
+    let mut on = OnSettings::connected("none");
+    let songs = on.run.open(0).tracks;
+    on.run.cx.simulate_keystrokes("cmd-,");
+    on.type_name("Den");
+    on.run.cx.simulate_keystrokes("enter");
+    on.wait("the speaker restarts", |app| matches!(app.now.rename, Some(Rename::UnderWay(_))));
+    on.run.act(|app, _, cx| app.play_tracks(None, songs[..1].to_vec(), 0, cx));
+    on.wait("the song waits", |app| app.now.loading && app.now.loaded());
+    on.run.act(|app, _, cx| {
+        app.place_tracks(songs[1..2].to_vec(), crate::interact::Placement::Last, None, cx);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !matches!(app.player.state(), now if now.queue_refused && now.error.is_none()) {
+            assert!(Instant::now() < until, "the held song doesn't go out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    on.wait("the note is settled", |app| app.queued_note.is_none());
+    assert_eq!(on.run.toast(), "Not added to queue");
+}
+
+/// Out of touch with Spotify, the app can't tell a song that plays here from
+/// one on its way: what it says holds for both, and the button says that it
+/// stops one
+#[::core::prelude::v1::test]
+fn a_song_that_may_be_playing_is_spoken_of() {
+    let mut on = OnSettings::connected("none");
+    let shown = on.run.act(|app, _, _| {
+        app.now.rename = Some(Rename::Waiting { name: SpeakerName::new("Den").unwrap(), restart_now: RestartNow::CutsOffASong });
+        (app.now.playing, app.now.device) = (false, None);
+        app.speaker_name_status().map(|(status, now)| (status, now.map(|now| now.label)))
+    });
+    assert_eq!(shown, Some(("A song may be playing, so “Den” takes effect when Markify restarts.".into(), Some("Stop any song and rename"))));
+}
+
 #[::core::prelude::v1::test]
 fn without_a_speaker_the_name_is_kept_for_later() {
     let mut on = OnSettings::with(|_| session::signed_out());
