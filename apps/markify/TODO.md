@@ -91,6 +91,9 @@ Still open:
 - `record_play()` when a song starts, so Home's "Recently played" updates at once.
 - Sync on window focus as well as every 15 min.
 - ~~Sign-out: `mirror.library().clear()`.~~ Done 2026-12-22 (`crates/markify/src/account.rs`): Sign Out… in the app menu and ⌘K.
-- Signing in from the app itself, in the browser, in place of the Terminal command. The signed-out window already picks up a new sign-in without a restart.
+- ~~Signing in from the app itself, in the browser, in place of the Terminal command.~~ Done 2026-12-31 (`crates/markify/src/sign_in.rs`). The signed-out window still picks up a sign-in made elsewhere.
+- Local Files: more than one folder; noticing a changed file without Rescan or a restart; lyrics inside the files.
+- Local Files handed to and from other devices in Spotify's device list: waits for the owner's test on a real account (`crates/local-files-probe`).
+- Songs of Local Files in Recently played: the library's mirror only keeps what Spotify can name.
 - Made for you: hide the section if every mix fails to open (see docs/library-integration.md, risk 2).
 - First real sync: in the morning, with the owner. About 420 requests; check the log for `resuming failed` lines and that Liked Songs' count matches the official client.

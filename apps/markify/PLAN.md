@@ -58,6 +58,7 @@ crates/
   hearth/         shared GPUI design kit: tokens + widgets taken from Flint, plus music pieces.
                   Written so it can move to its own repo and Flint can depend on it later.
   markify-core/   no UI: librespot session, player, Web API client, artwork cache, fixtures
+  markify-local-files/  no UI: the owner's own music files, found, read and decoded
   markify/        the GPUI app: views, dev hooks (fixture / open / screenshot)
 ```
 
@@ -65,8 +66,8 @@ crates/
   `screenshots` feature, exactly as in `~/Dev/Flint/crates/flint/Cargo.toml`.
   `librespot = "0.8.0"` (core, playback, metadata; the `connect` part comes later).
 - **Login:** librespot's cached credentials in `~/Library/Application Support/markify`
-  (`credentials.json`, made by `librespot --enable-oauth --system-cache <that dir>`). The app
-  reuses them. If they're missing, the app runs the same OAuth flow itself.
+  (`credentials.json`). If they're missing, or Spotify stops taking them, the app's Sign in runs
+  the OAuth flow of `librespot --enable-oauth` itself (`markify-core/src/sign_in.rs`).
 - **Data:** a Web API access token comes from the librespot session (login5 / token provider),
   so no developer app is needed. Use it for library, playlists, albums, artists and search, and
   fill any gaps with librespot's metadata. Respect `Retry-After`.

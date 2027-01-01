@@ -17,7 +17,7 @@
 //!   front / back), `lyrics`, `lyrics-scroll:<end|top|points>`, `nowplaying[:<album>]` / `nowplaying-ambient` / `nowplaying-menu`
 //!   (the full-window Now Playing view, playing if nothing does), `palette[:<query>]`, `menu:<n>` (a row's
 //!   context menu), `qmenu:<n>`, `nowmenu` (the bar's song), `devices` (the bar's device picker), `sidemenu:<i>` (a sidebar playlist), `sortmenu` (on Library), `reveal` (the bar's title clicked), `qselect:<n>`, `select:<a>-<b>`, `toast[:<text>]`, `shuffle`, `seek:<ms>`, `zoom:<factor>`, `keys:<keystrokes>` (space-separated, through
-//!   the real key dispatcher), `like` (⌘S: the playing song into Liked
+//!   the real key dispatcher), `signin` (the Sign in button pressed), `like` (⌘S: the playing song into Liked
 //!   Songs or out), `likerow:<n>` (row n's song, the same), `addto:<i>`
 //!   (the picked rows, else row 0, to the owner's i-th playlist),
 //!   `removerow:<n>` (row n out of the playlist on screen), `submenu` (the
@@ -410,6 +410,7 @@ impl DevApp for MarkifyApp {
                 cx.notify();
             }
             // The sign-out dialog; signout:go signs out (fixture runs only)
+            "signin" => self.sign_in(cx),
             "signout" => {
                 self.ask_sign_out(window, cx);
                 if arg == "go" && crate::session::fixture_requested() {

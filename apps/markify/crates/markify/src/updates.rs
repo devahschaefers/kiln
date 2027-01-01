@@ -22,7 +22,7 @@ use markify_core::session::support_dir;
 use std::path::{Path, PathBuf};
 
 /// In Markify's data folder: see the top of this file
-pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume", "speaker-name"];
+pub const DATA_PATHS: &[&str] = &["library.sqlite3", "recent-searches.json", "open-folders.json", "liked-songs-alias", "volume", "speaker-name", "local-files-folder"];
 
 pub fn data_paths() -> Vec<PathBuf> {
     DATA_PATHS.iter().map(|path| support_dir().join(path)).collect()

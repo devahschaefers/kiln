@@ -58,6 +58,12 @@ impl Library {
     }
 }
 
+/// Why a song can't be played: on its row, and in the row's tooltip
+pub(crate) struct WhyUnavailable {
+    pub short: &'static str,
+    pub in_full: &'static str,
+}
+
 /// Finds a playlist by its URI
 type StoredPlaylists = Arc<dyn Fn(&str) -> Option<Playlist> + Send + Sync>;
 
@@ -127,13 +133,15 @@ impl MarkifyApp {
     }
 
     /// Why a song's row is grey
-    pub(crate) fn why_unavailable(&self, track: &Track) -> &'static str {
+    pub(crate) fn why_unavailable(&self, track: &Track) -> WhyUnavailable {
         let songs = self.local_songs.as_ref().filter(|songs| songs.contents().read);
-        match songs.and_then(|songs| songs.absence(&track.uri)) {
-            Some(Absence::Missing) => "No file",
-            Some(Absence::Ambiguous) => "Several files match",
-            None => "Not available",
-        }
+        let (short, in_full) = match songs.and_then(|songs| songs.absence(&track.uri)) {
+            Some(Absence::Missing) => ("No file", "Not in your Local Files folder"),
+            Some(Absence::Ambiguous) => ("Several files match", "Several files in your Local Files folder match"),
+            None if is_local(&track.uri) => ("Not available", "A file on a computer"),
+            None => ("Not available", "Not available in your country"),
+        };
+        WhyUnavailable { short, in_full }
     }
 
     /// A playlist as the mirror has it, for when Spotify can't be asked

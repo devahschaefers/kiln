@@ -17,7 +17,7 @@ const SONGS: [(&str, &str, &str, f64); 9] = [
     ("DJ Halogen", "Garage Edits", "Late Bus (Extended Mix)", 352.),
     // Two takes of one song: a row that names neither album could be either
     ("Harbour Lights", "Live at the Pier", "Winter Song", 198.),
-    ("Harbour Lights", "Demos", "Winter Song", 176.),
+    ("Harbour Lights", "Demos", "Winter Song", 197.),
 ];
 
 fn main() -> anyhow::Result<()> {

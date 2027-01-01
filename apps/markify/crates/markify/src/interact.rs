@@ -379,7 +379,7 @@ impl MarkifyApp {
         tracks.retain(|t| t.playable);
         if tracks.is_empty() {
             if let Some(t) = grey.filter(|t| is_local(&t.uri)) {
-                self.show_toast(format!("“{}”: {}", t.name, self.why_unavailable(&t).to_lowercase()), false, cx);
+                self.show_toast(format!("“{}”: {}", t.name, self.why_unavailable(&t).short.to_lowercase()), false, cx);
             }
             return;
         }

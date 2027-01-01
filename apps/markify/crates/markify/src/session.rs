@@ -354,7 +354,7 @@ fn fixture_local_rows(songs: &LocalSongs) -> Vec<(usize, Track)> {
     let tracks = songs.contents().tracks;
     let uri = |i: usize| tracks.get(i).map(|t| t.uri.clone());
     let missing = "spotify:local:Nora+Vale:Kitchen+Tapes:The+One+That+Got+Away:201".to_string();
-    let either = "spotify:local:Harbour+Lights::Winter+Song:0".to_string();
+    let either = "spotify:local:Harbour+Lights::Winter+Song:198".to_string();
     let rows = [(1, uri(0)), (2, uri(1)), (4, Some(missing)), (6, Some(either)), (7, uri(2)), (9, uri(0))];
     rows.into_iter().filter_map(|(at, uri)| Some((at, markify_core::api::metadata::local_track(&uri?)?))).collect()
 }

@@ -2,6 +2,11 @@
 
 Defects found while building Markify. Strike an item through (with the fixing commit) instead of deleting it.
 
+- **Unverified on a real account and real speakers: Local Files and Sign in** (2026-12-31). Tested in the window against a pretend Spotify, browser and sound only. To look at on first use: that a playlist goes from a Spotify song to a file and back without a gap of more than a second or so, or a moment of the next Spotify song (Soloist is paused as its song ends); that AirPods and a changed output device keep playing; that Sign in comes back from Spotify's page.
+- **A mixed playlist isn't in Spotify's own Recently played.** Once it has a file in it, Markify keeps the queue itself and asks Spotify for one song at a time, so Spotify isn't told the playlist.
+- ~~Two tests about a held ↩ failed on macOS (`return_held_from_before_never_answers_a_dialog`, `an_open_dialog_closes_and_esc_stays_signed_in`): they imitated X11's repeats there.~~ Fixed in 3686c67.
+- ~~`a_drag_is_throttled_and_its_last_value_goes` depended on how long the Mac's sleeps run.~~ Fixed in d0b4c3a: the test has its own clock.
+
 - ~~**Most albums nobody saved had no artists** (owner's mirror: 1,768 of 2,139 album rows with `artists_json = '[]'`). Home's Recently played showed them without an artist line, artist pages listed them under "Appears on" instead of the discography, and library search couldn't find them by artist. Rows made from a track's album reference got no artists, because core's `AlbumRef` dropped the ones Spotify's metadata carries.~~ Fixed on branch `album-artists`: references carry the album's artists, an upsert fills empty ones without replacing a saved album's, and sync backfills old rows once with batched track lookups.
 - **Flaky under load:** `open_concurrently::threads_opening_a_new_file_at_once` ("database is locked" on 7 of 120 opens, load average 13) and core's `connect::player::tests::shuffle_and_repeat_are_spotifys_and_shown_as_reported` each failed once on lemonstuff and passed on rerun.
 

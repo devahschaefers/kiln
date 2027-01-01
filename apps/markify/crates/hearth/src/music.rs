@@ -43,8 +43,8 @@ pub struct TrackRow {
     pub selected: bool,
     /// One line, 48 pt (an album's own page)
     pub compact: bool,
-    /// Greyed out: not playable in the owner's market
-    pub unavailable: bool,
+    /// Greyed out, and why
+    pub unavailable: Option<&'static str>,
     /// Glyph verbs (`row_icon_button`s: play next, add to queue) that show
     /// on hover just left of the duration, in space the trail column keeps
     /// for them, so nothing moves and the duration stays
@@ -342,9 +342,9 @@ pub fn track_row(id: impl Into<ElementId>, row: TrackRow) -> Stateful<Div> {
         .rounded(px(8.))
         .when(block && row.joined.0, |d| d.rounded_t(px(0.)))
         .when(block && row.joined.1, |d| d.rounded_b(px(0.)))
-        .when(!row.unavailable, |d| d.cursor_pointer())
+        .when(row.unavailable.is_none(), |d| d.cursor_pointer())
         // Greyed, but still readable, and it says why on hover
-        .when(row.unavailable, |d| d.opacity(0.55).tooltip(crate::widgets::tip("Not available in your country")))
+        .when_some(row.unavailable, |d, why| d.opacity(0.55).tooltip(crate::widgets::tip(why)))
         .group(ROW_GROUP)
         .when(block, |d| d.bg(ca(ACCENT, if row.cursor { 0.17 } else { 0.11 })))
         .when(!block && row.cursor, |d| d.bg(veil(HOVER_STRONG)))

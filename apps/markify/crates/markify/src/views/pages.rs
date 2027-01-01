@@ -647,7 +647,7 @@ impl MarkifyApp {
             } else {
                 // Say why it's grey, where the verbs would be, as far from
                 // the duration as their glyphs
-                vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child(self.why_unavailable(t)).into_any_element()]
+                vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child(self.why_unavailable(t).short).into_any_element()]
             };
             let artist_marks = word_marks(&words, &artists);
             let row = TrackRow {
@@ -662,7 +662,7 @@ impl MarkifyApp {
                 cursor,
                 selected,
                 compact: !matches!(style, Rows::List),
-                unavailable: !t.playable,
+                unavailable: (!t.playable).then(|| self.why_unavailable(t).in_full),
                 hover_actions,
                 on_play: t.playable.then(|| -> OnClick {
                     Box::new(cx.listener(move |this, _, _, cx| {

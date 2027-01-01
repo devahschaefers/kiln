@@ -207,7 +207,7 @@ fn rows_menus_and_search_know_a_file() {
     let page = w.run.open(MIXED);
     let why = |w: &mut Window, i: usize| {
         let t = page.tracks[i].clone();
-        w.run.act(move |app, _, _| (t.playable, app.why_unavailable(&t)))
+        w.run.act(move |app, _, _| (t.playable, app.why_unavailable(&t).short))
     };
     assert!(page.tracks[1].playable && page.tracks[9].uri == page.tracks[1].uri, "a song that's there twice");
     assert_eq!(why(&mut w, 4), (false, "No file"));
@@ -250,10 +250,17 @@ fn the_folder_read_again_changes_what_shows() {
     // The song that was missing turns up, and another goes
     write_mp3(&w.folder.path().join("found.mp3"), Some(SongTags { artist: "Nora Vale", album: "Kitchen Tapes", title: "The One That Got Away" }), 201., 44_100, Ears::Stereo);
     std::fs::remove_file(w.folder.path().join("2.mp3")).unwrap();
+    // Two takes of a song the playlist names no album of
+    for (file, album, seconds) in [("live.mp3", "Live", 198.), ("demo.mp3", "Demos", 197.)] {
+        write_mp3(&w.folder.path().join(file), Some(SongTags { artist: "Harbour Lights", album, title: "Winter Song" }), seconds, 44_100, Ears::Stereo);
+    }
     w.run.act(|app, _, cx| app.rescan_local_files(cx));
     w.run.wait_for("the page follows", |app| matches!(&app.page, Page::Playlist(p) if p.tracks[4].playable && !p.tracks[2].playable));
+    let either = w.run.page().tracks[6].clone();
+    assert!(!either.playable);
+    assert_eq!(w.run.act(|app, _, _| app.why_unavailable(&either).short), "Several files match");
     let page = w.open_local_files();
-    assert_eq!(page.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["First Light", "Lanterns", "The One That Got Away"]);
+    assert_eq!(page.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["First Light", "Lanterns", "Winter Song", "The One That Got Away", "Winter Song"]);
     // Another folder, and then none
     let other = tempfile::tempdir().unwrap();
     write(other.path(), "a.mp3", "Elsewhere");
