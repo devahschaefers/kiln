@@ -154,7 +154,7 @@ impl DevApp for MarkifyApp {
             }
             // Save what settings:<name> typed, as ↩ does; then "Rename now"
             "savename" => self.save_speaker_name(window, cx),
-            "renamenow" => self.rename_speaker_now(cx),
+            "renamenow" => self.press_rename_now(cx),
             "dragpreview" => {
                 // What dragging the selection looks like (drags can't be shot)
                 let tracks = self.selected_tracks();

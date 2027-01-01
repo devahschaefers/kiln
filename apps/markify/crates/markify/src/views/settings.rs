@@ -32,6 +32,14 @@ pub struct Settings {
     problem: Option<String>,
 }
 
+/// The button that renames the speaker without waiting
+#[derive(Debug, PartialEq)]
+struct RenameNow {
+    label: &'static str,
+    /// It says that a song may stop
+    even_if_playing: bool,
+}
+
 impl Settings {
     fn new(speaker_name: KeptSpeakerName, window: &mut Window, cx: &mut Context<MarkifyApp>) -> Settings {
         let default = speaker_name.default_name().to_string();
@@ -116,12 +124,17 @@ impl MarkifyApp {
         let read = cx.background_executor().spawn(async { crate::session::live_setup() });
         self.push_task(cx.spawn(async move |this, cx| {
             let playback = read.await;
-            this.update(cx, |this, cx| {
-                this.playback = playback;
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.take_setup(playback, cx)).ok();
         }));
+    }
+
+    /// The steps as read again. Set up meanwhile (in Terminal), there's still
+    /// no speaker in this run: only opening Markify again starts one.
+    fn take_setup(&mut self, read: Playback, cx: &mut Context<Self>) {
+        if matches!(read, Playback::NeedsSetup { .. }) {
+            self.playback = read;
+            cx.notify();
+        }
     }
 
     fn cancel_speaker_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,37 +146,38 @@ impl MarkifyApp {
         cx.notify();
     }
 
-    /// Whether the name Spotify shows is the kept one, and if not, when it
-    /// will be; and the button that doesn't wait
-    fn speaker_name_status(&self) -> Option<(String, Option<&'static str>)> {
+    /// When Spotify shows the kept name, if it doesn't yet, and the button
+    /// that doesn't wait
+    fn speaker_name_status(&self) -> Option<(String, Option<RenameNow>)> {
         let playing_here = self.now.playing && self.now.device.as_ref().is_some_and(|d| d.ours);
-        Some(match self.now.rename.as_ref() {
-            Some(Rename::UnderWay(_)) => ("Restarting this Mac’s speaker…".into(), None),
-            Some(Rename::Waiting { name, restart_now: RestartNow::CutsOffASong }) if playing_here => (
-                format!("A song is playing on this Mac, so “{name}” waits until Markify next opens, at the latest."),
-                Some("Stop the song and rename now"),
-            ),
-            Some(Rename::Waiting { name, restart_now: RestartNow::CutsOffASong }) => (
-                format!("A song may be about to play on this Mac, so “{name}” waits until Markify next opens, at the latest."),
-                Some("Rename now, even if it stops a song"),
-            ),
-            Some(Rename::Waiting { name, restart_now: RestartNow::CutsNothingOff }) => {
-                (format!("“{name}” waits until Markify next opens, at the latest."), Some("Rename now"))
+        let (name, restart_now) = match self.now.rename.as_ref()? {
+            Rename::UnderWay(_) => return Some(("Renaming…".into(), None)),
+            Rename::Waiting { name, restart_now } => (name, *restart_now),
+        };
+        let when = format!("“{name}” takes effect when Markify restarts.");
+        Some(match restart_now {
+            RestartNow::CutsOffASong if playing_here => {
+                (format!("A song is playing, so {when}"), Some(RenameNow { label: "Stop the song and rename", even_if_playing: true }))
             }
-            Some(Rename::Waiting { name, restart_now: RestartNow::IsImpossible }) => {
-                (format!("Spotify shows “{name}” once this Mac’s speaker works again."), None)
-            }
-            None if self.signed_out().is_some() => ("Used once you’re signed in.".into(), None),
-            None if matches!(self.playback, Playback::NeedsSetup { .. }) => ("Used once playback is set up.".into(), None),
-            None => return None,
+            RestartNow::CutsOffASong => (format!("A song may be about to play, so {when}"), Some(RenameNow { label: "Rename anyway", even_if_playing: true })),
+            RestartNow::CutsNothingOff => (when, Some(RenameNow { label: "Rename now", even_if_playing: false })),
+            RestartNow::IsImpossible => (format!("“{name}” takes effect once playback works again."), None),
         })
     }
 
-    /// "Rename now": the owner says so, song or not
-    pub fn rename_speaker_now(&mut self, cx: &mut Context<Self>) {
+    /// The button that doesn't wait. A song that started since it was drawn
+    /// without a word of one isn't stopped: the name waits on.
+    fn rename_speaker_now(&mut self, even_if_playing: bool, cx: &mut Context<Self>) {
         if let Some(Rename::Waiting { name, .. }) = self.now.rename.clone() {
-            self.send(Command::RenameSpeaker { name, even_if_playing: true });
+            self.send(Command::RenameSpeaker { name, even_if_playing });
             cx.notify();
+        }
+    }
+
+    /// Press the button that doesn't wait, if it's there (dev steps)
+    pub fn press_rename_now(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, Some(now))) = self.speaker_name_status() {
+            self.rename_speaker_now(now.even_if_playing, cx);
         }
     }
 
@@ -171,27 +185,22 @@ impl MarkifyApp {
         let title = self.page_title_row("Settings");
         let mut content = vec![title];
         if let Some(control) = self.speaker_name_control(window, cx) {
-            let row = self.setting("Name in Spotify", "What Spotify’s device list calls this Mac", control);
+            let row = self.setting("This Mac’s name in Spotify", control);
             content.push(div().max_w(px(COLUMN)).child(section_label("Playback")).child(row).into_any_element());
         }
         self.page_frame("page-settings", content, vec![], vec![], None)
     }
 
-    /// One setting: its words, and its control beside them, or under them on
-    /// a narrow page
-    fn setting(&self, label: &'static str, detail: &'static str, control: Div) -> Div {
+    /// One setting: its label, and its control beside it, or under it on a
+    /// narrow page
+    fn setting(&self, label: &'static str, control: Div) -> Div {
         let beside = self.content_width() >= BESIDE;
-        let words = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.))
-            .child(div().text_size(px(14.)).line_height(px(20.)).text_color(c(INK)).child(label))
-            .child(div().text_size(px(13.)).line_height(px(19.)).text_color(c(QUIET)).child(detail));
+        let label = div().text_size(px(14.)).line_height(px(20.)).text_color(c(INK)).child(label);
         let row = div().py(px(10.)).flex();
         if beside {
-            row.items_start().gap(px(24.)).child(words.flex_1().min_w_0().pt(px(4.))).child(control.flex_none().w(px(CONTROL)))
+            row.items_start().gap(px(24.)).child(label.flex_1().min_w_0().pt(px(7.))).child(control.flex_none().w(px(CONTROL)))
         } else {
-            row.flex_col().gap(px(10.)).child(words).child(control.w_full().max_w(px(CONTROL)))
+            row.flex_col().gap(px(10.)).child(label).child(control.w_full().max_w(px(CONTROL)))
         }
     }
 
@@ -205,10 +214,7 @@ impl MarkifyApp {
         }
         let unsaved = settings.unsaved_name(cx);
         if let Some(name) = &unsaved {
-            let typed = settings.name_field.text(cx);
-            if typed.is_empty() {
-                control = control.child(line(format!("Will be saved as the default, “{name}”.")));
-            } else if typed != name.as_str() {
+            if settings.name_field.text(cx) != name.as_str() {
                 control = control.child(line(format!("Will be saved as “{name}”.")));
             }
             let save = primary_button("speaker-name-save", "Save", true, Box::new(cx.listener(|this, _, window, cx| this.save_speaker_name(window, cx))));
@@ -218,7 +224,7 @@ impl MarkifyApp {
         if let Some((status, now)) = self.speaker_name_status() {
             control = control.child(line(status));
             if let Some(now) = now {
-                let rename = outline_button("speaker-rename-now", now, Box::new(cx.listener(|this, _, _, cx| this.rename_speaker_now(cx))));
+                let rename = outline_button("speaker-rename-now", now.label, Box::new(cx.listener(move |this, _, _, cx| this.rename_speaker_now(now.even_if_playing, cx))));
                 control = control.child(buttons().child(rename));
             }
         }

@@ -61,8 +61,9 @@ impl OnSettings {
         self.kept.name().to_string()
     }
 
+    /// What the page says of a name that isn't shown yet, and its button
     fn status(&mut self) -> Option<(String, Option<&'static str>)> {
-        self.run.act(|app, _, _| app.speaker_name_status())
+        self.run.act(|app, _, _| app.speaker_name_status().map(|(status, now)| (status, now.map(|now| now.label))))
     }
 
     /// ⌘, again, the name typed over the one there
@@ -269,7 +270,7 @@ fn with_nothing_playing_spotify_shows_the_name_at_once() {
     on.type_name("Den");
     on.run.cx.simulate_keystrokes("enter");
     on.wait("the speaker restarts", |app| matches!(app.now.rename, Some(Rename::UnderWay(_))));
-    assert_eq!(on.status(), Some(("Restarting this Mac’s speaker…".into(), None)));
+    assert_eq!(on.status(), Some(("Renaming…".into(), None)));
     on.wait("the devices menu has it", |app| app.now.rename.is_none() && OnSettings::shown(app) == Some("Den"));
     assert_eq!(on.status(), None);
 }
@@ -281,13 +282,13 @@ fn a_song_playing_here_makes_the_name_wait_or_stops_when_told_to() {
     on.type_name("Den");
     on.run.cx.simulate_keystrokes("enter");
     on.wait("the name waits", |app| matches!(app.now.rename, Some(Rename::Waiting { .. })));
-    let waits = "A song is playing on this Mac, so “Den” waits until Markify next opens, at the latest.";
+    let waits = "A song is playing, so “Den” takes effect when Markify restarts.";
     // Still there when the page is opened again
     on.run.cx.simulate_keystrokes("cmd-1 cmd-,");
-    assert_eq!(on.status(), Some((waits.into(), Some("Stop the song and rename now"))));
+    assert_eq!(on.status(), Some((waits.into(), Some("Stop the song and rename"))));
     assert_eq!(on.typed(), "Den");
     assert!(on.run.act(|app, _, _| app.now.playing && OnSettings::shown(app) == Some(SPEAKER_NAME)));
-    on.run.act(|app, _, cx| app.rename_speaker_now(cx));
+    on.run.act(|app, _, cx| app.press_rename_now(cx));
     on.wait("the devices menu has it", |app| app.now.rename.is_none() && OnSettings::shown(app) == Some("Den"));
     assert_eq!(on.status(), None);
 }
@@ -307,19 +308,78 @@ fn back_to_the_name_it_has_nothing_waits() {
     assert_eq!(on.kept(), SPEAKER_NAME);
 }
 
+/// "Rename now" is about nothing playing. A song that started since the
+/// button was drawn isn't stopped, and the page says it plays.
 #[::core::prelude::v1::test]
-fn without_a_speaker_it_says_when_the_name_is_used() {
-    let mut on = OnSettings::with(|_| session::signed_out());
-    assert_eq!(on.status(), Some(("Used once you’re signed in.".into(), None)));
+fn only_a_button_that_says_so_stops_a_song() {
+    let mut on = OnSettings::connected("here");
+    on.wait("it plays", |app| app.now.playing && app.now.device.as_ref().is_some_and(|d| d.ours));
     on.type_name("Den");
     on.run.cx.simulate_keystrokes("enter");
-    assert_eq!(on.kept(), "Den");
-    drop(on);
+    let waits = |restart: RestartNow| move |app: &MarkifyApp| matches!(app.now.rename, Some(Rename::Waiting { restart_now, .. }) if restart_now == restart);
+    on.wait("the name waits for the song", waits(RestartNow::CutsOffASong));
+    on.run.act(|app, _, _| app.send(Command::Pause));
+    on.wait("the name waits for nothing", waits(RestartNow::CutsNothingOff));
+    assert_eq!(on.status(), Some(("“Den” takes effect when Markify restarts.".into(), Some("Rename now"))));
+    // Played again, and pressed before the app has heard of it
+    on.run.act(|app, _, _| app.player.send(Command::Play));
+    let until = Instant::now() + Duration::from_secs(10);
+    while !on.run.act(|app, _, _| app.player.state().playing) {
+        assert!(Instant::now() < until, "it doesn't play");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    on.run.act(|app, _, cx| {
+        assert_eq!(app.speaker_name_status().unwrap().1.unwrap().label, "Rename now");
+        app.press_rename_now(cx);
+    });
+    on.wait("the page says a song plays", waits(RestartNow::CutsOffASong));
+    assert!(on.run.act(|app, _, _| app.now.playing && OnSettings::shown(app) == Some(SPEAKER_NAME)));
+}
+
+/// Refused while the renamed speaker restarts, a song isn't "Added to queue",
+/// also when the same thing was just said about another press
+#[::core::prelude::v1::test]
+fn a_refused_song_is_never_said_to_be_queued() {
+    let mut on = OnSettings::connected("none");
+    let songs = on.run.open(0).tracks;
+    on.run.cx.simulate_keystrokes("cmd-,");
+    on.type_name("Den");
+    on.run.cx.simulate_keystrokes("enter");
+    on.wait("the speaker restarts", |app| matches!(app.now.rename, Some(Rename::UnderWay(_))));
+    on.run.act(|app, _, cx| app.play_tracks(None, songs[..1].to_vec(), 0, cx));
+    on.wait("the song waits", |app| app.now.loading && app.now.loaded());
+    on.run.act(|app, _, _| app.send(Command::Next));
+    on.wait("skipping is refused", |app| app.toast.is_some());
+    let refusal = on.run.toast();
+    assert_eq!(refusal, "This Mac’s speaker is restarting, so nothing changed");
+    on.run.act(|app, _, cx| {
+        app.toast = None;
+        app.place_tracks(songs[1..2].to_vec(), crate::interact::Placement::Last, None, cx);
+    });
+    on.wait("the note is settled", |app| app.queued_note.is_none());
+    assert_eq!(on.run.toast(), refusal);
+}
+
+#[::core::prelude::v1::test]
+fn without_a_speaker_the_name_is_kept_for_later() {
+    let mut on = OnSettings::with(|_| session::signed_out());
+    on.type_name("Den");
+    on.run.cx.simulate_keystrokes("enter");
+    assert_eq!((on.kept(), on.status()), ("Den".into(), None));
+}
+
+/// Saving a name reads the setup steps again, and they may be done by then
+#[::core::prelude::v1::test]
+fn setup_done_in_terminal_doesnt_make_playback_ready() {
     let mut on = OnSettings::with(|mut start| {
         start.playback = session::example_setup();
         start
     });
-    assert_eq!(on.status(), Some(("Used once playback is set up.".into(), None)));
+    let renamed = Playback::NeedsSetup { reason: "Pair “Den”".into(), steps: vec![] };
+    on.run.act(|app, _, cx| app.take_setup(renamed.clone(), cx));
+    assert!(on.run.act(|app, _, _| app.playback == renamed));
+    on.run.act(|app, _, cx| app.take_setup(Playback::Ready, cx));
+    assert!(on.run.act(|app, _, _| app.playback == renamed), "nothing here can play");
 }
 
 /// Space while a song waits for the renamed speaker takes that song back,

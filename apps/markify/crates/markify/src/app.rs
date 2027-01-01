@@ -563,7 +563,11 @@ impl MarkifyApp {
                 self.queued_note = None;
             } else if self.now.queue_settled >= edit {
                 self.queued_note = None;
-                self.show_toast(text, undo, cx);
+                // (Told before, the same error is no news to the check above)
+                match self.now.error.clone().filter(|_| self.now.queue_refused) {
+                    Some(why) => self.tell_playback_problem(&why, cx),
+                    None => self.show_toast(text, undo, cx),
+                }
             }
         }
         self.update_system_now_playing(cx);
