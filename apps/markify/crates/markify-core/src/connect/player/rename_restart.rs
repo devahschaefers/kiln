@@ -20,7 +20,7 @@ pub(super) struct RenameRestart {
     pub(super) name: SpeakerName,
     since: Instant,
     /// The id it had before: Spotify may list it a while longer
-    old_id: Option<String>,
+    pub(super) old_id: Option<String>,
     press: Option<HeldPress>,
 }
 
@@ -58,6 +58,11 @@ impl Session {
 }
 
 impl RenameRestart {
+    /// The Soloist it replaces has ended, and the next one isn't up
+    pub(super) fn nothing_runs(&self, speaker: &SpeakerState) -> bool {
+        speaker.starting && !speaker.stopping
+    }
+
     pub(super) fn holds_a_press(&self) -> bool {
         self.press.is_some()
     }
@@ -158,7 +163,8 @@ impl Worker {
                 None
             }
             _ if is_start(&command) => {
-                if elsewhere {
+                // (A play for this very Mac waits for it, whatever is active)
+                if elsewhere && !matches!(command, Command::PlayHere { .. }) {
                     self.take_back_starts();
                     return Some(command);
                 }
@@ -290,6 +296,7 @@ impl Worker {
             (Command::PlayIn { context_uri, track, liked_at }, _) => {
                 self.play_list(Some(context_uri), vec![*track], 0, Find::Uri { liked_at }, None, cluster)
             }
+            (command @ Command::PlayHere { .. }, _) => self.dispatch(command, None),
             // Play and Resume: the session as it was when they were pressed
             (_, Some(session)) => self.load_again(id, &session.playback, session.position_ms),
             (Command::Resume { otherwise: Some(start) }, None) if self.held.is_empty() => {
@@ -315,6 +322,7 @@ impl Worker {
         s.playing = true;
         let (track, context_uri) = match started {
             Command::PlayContext { context_uri, tracks, index } => (tracks.get(*index).cloned(), context_uri.clone()),
+            Command::PlayHere { tracks, .. } => (tracks.first().cloned(), None),
             Command::PlayIn { context_uri, track, .. } => (Some((**track).clone()), Some(context_uri.clone())),
             // What was paused shows already
             _ if press.seen.is_some() => return,
@@ -329,6 +337,6 @@ impl Worker {
 }
 
 /// For what only a loaded Soloist can do
-pub(super) const RESTARTING: &str = "This Mac’s speaker is restarting, so nothing changed";
+pub(crate) const RESTARTING: &str = "This Mac’s speaker is restarting, so nothing changed";
 pub(super) const QUEUED_GONE: &str = "This Mac’s speaker is restarting, so the songs queued after this one are gone";
 pub(super) const NOT_BACK: &str = "This Mac’s speaker hasn’t come back since it was renamed, so nothing played";

@@ -14,16 +14,18 @@
 //! With no file involved there is no [`Session`], and every command goes to
 //! Spotify Connect's player as it is. A session ends, without a word to
 //! Spotify, as soon as another device plays or someone starts something
-//! else on this Mac's speaker. Playback elsewhere is never paused or moved
+//! else on this Mac's speaker. When only the speaker goes (it's starting
+//! again for another name, say), the list stays, paused, and files play on;
+//! its next Spotify song waits for the speaker. Playback elsewhere is never paused or moved
 //! for a file: a file picked while another device plays is refused.
 
 use super::output::{MakeOutput, Volume};
 use super::{is_local, LocalSongs};
 use crate::connect::cluster::{Playback, Provider};
-use crate::connect::player::MakeSpeaker;
+use crate::connect::player::{MakeSpeaker, RESTARTING};
 use crate::connect::{Connect, Snapshot};
 use crate::model::Track;
-use crate::player::{same_spot, seed, Command, Input, Item, Player, PlayerState, SpeakerActivity};
+use crate::player::{same_spot, seed, Command, Input, Item, Player, PlayerState, Rename, SpeakerActivity};
 use crate::queue::{Queue, Repeat};
 use markify_local_files::player::{LocalPlayer, PlayerEvent};
 use std::collections::HashSet;
@@ -87,6 +89,7 @@ pub fn start(connect: Connect, speaker: Option<MakeSpeaker>, local: LocalPlaybac
             session: None,
             received_queue_edits: 0,
             forwarded_queue_edits: 0,
+            queue_refused: None,
             error: None,
             songs_started: 0,
             plays_here: 0,
@@ -107,6 +110,9 @@ struct Worker {
     received_queue_edits: u64,
     /// Those that went to Spotify Connect's player
     forwarded_queue_edits: u64,
+    /// Whether the last queue edit was refused here (None: it went to
+    /// Spotify Connect's player, which says)
+    queue_refused: Option<bool>,
     /// Why what the owner asked for didn't happen
     error: Option<String>,
     /// Numbers the local songs, so one that's gone isn't listened to
@@ -269,7 +275,9 @@ impl Worker {
     fn follow(&mut self) -> bool {
         let snap = self.connect.snapshot();
         let shown = self.shown(&snap);
-        let speaker = self.spotify.state().speaker_activity;
+        let spotify = self.spotify.state();
+        let speaker = spotify.speaker_activity;
+        let restarting = matches!(spotify.rename, Some(Rename::UnderWay(_)));
         let Some(session) = &mut self.session else { return false };
         let current = session.current().cloned();
         let running = shown.as_ref().filter(|s| s.playback.is_running());
@@ -298,6 +306,18 @@ impl Worker {
             }
             Stage::Starting(starting) => {
                 let Some(current) = current else { return false };
+                if restarting {
+                    // Not received yet, or held until the speaker is back:
+                    // its time to start begins then
+                    if spotify.loading || spotify.plays_here < starting.plays_here {
+                        (starting.since, starting.pushes) = (Instant::now(), snap.pushes);
+                        session.last_sent = Some(Instant::now());
+                        return false;
+                    }
+                    // It went to the speaker that's being stopped
+                    session.stage = Stage::Held { position_ms: starting.position_ms };
+                    return true;
+                }
                 let new = snap.pushes > starting.pushes;
                 let here = shown.as_ref().filter(|s| new && s.here && s.uri() == current.uri);
                 let latest = starting.position_ms.saturating_add(starting.since.elapsed().as_millis() as u32 + 2_000);
@@ -332,6 +352,16 @@ impl Worker {
                 true
             }
             Stage::OnSpeaker { reached_ms, paused } => {
+                // The speaker is gone, and its song with it
+                if speaker == SpeakerActivity::Silent && (restarting || snap.online && shown.is_none()) {
+                    log::info!("[local] this Mac's speaker is gone: its list waits");
+                    let over = !*paused && current.as_ref().is_some_and(|t| reached_ms.saturating_add(AT_THE_END) >= t.duration_ms as u32);
+                    if over {
+                        return self.move_on(true);
+                    }
+                    session.stage = Stage::Held { position_ms: *reached_ms };
+                    return true;
+                }
                 let (Some(current), Some(s)) = (current, shown) else { return false };
                 let duration = if s.playback.duration_ms > 0 { s.playback.duration_ms as u32 } else { current.duration_ms as u32 };
                 let due = session.queue.peek_next();
@@ -376,6 +406,11 @@ impl Worker {
                 if speaker == SpeakerActivity::Silent && asked.is_none_or(|at| at.elapsed() > Duration::from_millis(30)) {
                     self.play_file(position_ms);
                     return true;
+                }
+                // It ends by itself, which takes up to 4 s
+                if restarting {
+                    *since = Instant::now();
+                    return false;
                 }
                 if since.elapsed() >= FALLS_SILENT {
                     if !*restarted {
@@ -544,6 +579,7 @@ impl Worker {
     fn forward(&mut self, command: Command) {
         if command.is_queue_edit() {
             self.forwarded_queue_edits += 1;
+            self.queue_refused = None;
         }
         self.spotify.send(command);
     }
@@ -556,7 +592,8 @@ impl Worker {
             self.spotify.send(Command::SilenceSpeaker { restart: false });
         }
         let s = self.spotify.state();
-        if s.device.as_ref().is_some_and(|d| d.ours) {
+        // (A speaker that's starting again has neither)
+        if s.device.as_ref().is_some_and(|d| d.ours) && !matches!(s.rename, Some(Rename::UnderWay(_))) {
             if s.shuffle != session.queue.shuffle {
                 self.spotify.send(Command::Shuffle(session.queue.shuffle));
             }
@@ -620,6 +657,7 @@ impl Worker {
         let edits_queue = command.is_queue_edit();
         if edits_queue {
             self.received_queue_edits += 1;
+            self.queue_refused = Some(false);
         }
         if !matches!(command, Command::Volume(_) | Command::RenameSpeaker { .. }) {
             self.error = None;
@@ -708,7 +746,7 @@ impl Worker {
             };
         }
         let waits_for_device = !s.loaded() && !s.upcoming.is_empty();
-        if s.playing || waits_for_device || s.device.as_ref().is_some_and(|d| !d.ours) {
+        if s.playing || s.loading || waits_for_device || s.device.as_ref().is_some_and(|d| !d.ours) {
             return self.forward(pressed);
         }
         match pressed {
@@ -792,6 +830,13 @@ impl Worker {
                 self.forward(command);
             }
             self.error = Some(if any_file { ELSEWHERE.into() } else { "That song's file isn't in the Local Files folder".into() });
+            self.queue_refused = Some(true);
+            return;
+        }
+        // (As Spotify Connect's player answers for its own songs)
+        if s.loading && matches!(s.rename, Some(Rename::UnderWay(_))) {
+            self.error = Some(RESTARTING.into());
+            self.queue_refused = Some(true);
             return;
         }
         // Spotify's queue goes on from here, with the files in it
@@ -951,7 +996,12 @@ impl Worker {
                 if ours {
                     return;
                 }
-                if matches!(session.stage, Stage::OnSpeaker { .. }) {
+                // Spotify moves the song it has; a file, or a song it
+                // hasn't got to yet, stays
+                let snap = self.connect.snapshot();
+                let has = snap.cluster.as_ref().and_then(|c| c.playback.as_ref()).map(|p| p.track.uri.as_str());
+                let spotify_has_it = session.current().is_some_and(|t| !is_local(&t.uri) && has == Some(&t.uri));
+                if spotify_has_it {
                     self.end_session();
                     self.forward(Command::Transfer(to));
                 } else {
@@ -984,6 +1034,7 @@ impl Worker {
         }
         s.queue_settled += self.received_queue_edits - self.forwarded_queue_edits;
         s.answers_queue = true;
+        s.queue_refused = self.queue_refused.unwrap_or(s.queue_refused);
         s.error_as_is = true;
         if let Some(session) = &self.session {
             s = self.session_state(session, s);
@@ -1014,6 +1065,8 @@ impl Worker {
             answers_queue: true,
             error_as_is: true,
             queue_settled: spotify.queue_settled,
+            queue_refused: spotify.queue_refused,
+            rename: spotify.rename.clone(),
             speaker_name: spotify.speaker_name.clone(),
             speaker_activity: spotify.speaker_activity,
             plays_here: spotify.plays_here,

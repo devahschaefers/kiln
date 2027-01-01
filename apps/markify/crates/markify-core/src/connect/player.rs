@@ -717,7 +717,10 @@ impl Worker {
         let own = self.own(cluster);
         self.watch_own(&snap, &own);
         self.watch_arrival(&snap, &own);
-        let own_id = own.id().map(str::to_string);
+        // While it starts again for a name it has said no id yet: what's
+        // active under the one it had is still this Mac
+        let old_id = || self.rename_restart.as_ref().and_then(|r| r.old_id.as_deref());
+        let own_id = own.id().or_else(old_id).map(str::to_string);
         let mut s = match view::now(&snap) {
             Some(now) => now.state,
             None => {
@@ -803,7 +806,7 @@ impl Worker {
         }
         s.rename = self.rename();
         s.speaker_name = self.speaker.as_ref().map(|speaker| speaker.state().name);
-        s.speaker_activity = self.speaker_activity(&snap, &own);
+        s.speaker_activity = self.speaker_activity(&snap, own_id.as_deref());
         s.plays_here = self.plays_here;
         s.can_undo = playback.is_some_and(|p| self.can_undo(p));
         // A queue edit Spotify refused goes again (see `pump_edits`): only
@@ -886,10 +889,14 @@ impl Worker {
         }
     }
 
-    fn speaker_activity(&self, snap: &Snapshot, own: &Own) -> SpeakerActivity {
+    fn speaker_activity(&self, snap: &Snapshot, own_id: Option<&str>) -> SpeakerActivity {
         let Some(speaker) = self.speaker.as_ref().map(|s| s.state()) else { return SpeakerActivity::Silent };
+        // Spotify may say a while longer that the one before plays
+        if self.rename_restart.as_ref().is_some_and(|r| r.nothing_runs(&speaker)) {
+            return SpeakerActivity::Silent;
+        }
         let cluster = snap.cluster.as_ref();
-        let shown_playing = own.id().is_some_and(|id| cluster.and_then(|c| c.active_device_id.as_deref()) == Some(id))
+        let shown_playing = own_id.is_some_and(|id| cluster.and_then(|c| c.active_device_id.as_deref()) == Some(id))
             && cluster.and_then(|c| c.active_playback()).is_some_and(|p| p.is_running());
         if speaker.playing || shown_playing {
             SpeakerActivity::Playing
@@ -1448,8 +1455,12 @@ impl Worker {
             }
             Command::SilenceSpeaker { restart } => {
                 self.take_back_starts();
+                // It's being stopped already
+                if self.rename_restart.is_some() {
+                    return;
+                }
                 let Some(to) = self.own(cluster.as_ref()).id().map(str::to_string) else { return };
-                let activity = self.speaker_activity(&snap, &Own::Found(to.clone()));
+                let activity = self.speaker_activity(&snap, Some(&to));
                 if activity == SpeakerActivity::Silent {
                     return;
                 }
@@ -1927,6 +1938,7 @@ fn fill(t: &mut Track, known: &HashMap<String, Track>) {
 
 mod rename_restart;
 use rename_restart::RenameRestart;
+pub(crate) use rename_restart::RESTARTING;
 
 #[cfg(test)]
 mod tests;

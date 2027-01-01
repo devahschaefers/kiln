@@ -11,6 +11,8 @@ use markify_local_files::silence::Silence;
 use markify_local_files::synthetic::{write_mp3, Ears, SongTags};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod renaming;
+
 const WAIT: Duration = Duration::from_secs(12);
 const MIX: &str = "spotify:playlist:mix";
 
@@ -123,7 +125,7 @@ impl Rig {
             std::thread::spawn(move || {
                 while !over.load(Ordering::SeqCst) {
                     let file_sounds = heard_until.lock().unwrap().is_some_and(|until| until > Instant::now());
-                    let spotify_sounds = fake.active().as_deref() == Some(SOLOIST_ID) && fake.is_playing();
+                    let spotify_sounds = fake.active().is_some_and(|id| id != PHONE_ID) && fake.is_playing();
                     if file_sounds && spotify_sounds {
                         overlapped.store(true, Ordering::SeqCst);
                     }

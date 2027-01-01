@@ -10,7 +10,7 @@ use gpui_kit::*;
 use markify_core::connect::fake::{FakeSpeaker, FakeSpotify, PHONE_ID, SOLOIST_ID};
 use markify_core::connect::{link, Connect, Options};
 use markify_core::local_files::{is_local, LocalSongs, LOCAL_FILES};
-use markify_core::player::Command;
+use markify_core::player::{Command, Rename, RestartNow};
 use markify_core::queue::Repeat;
 use markify_core::*;
 use markify_local_files::synthetic::{write_mp3, Ears, SongTags};
@@ -30,6 +30,7 @@ fn write(folder: &Path, file: &str, title: &str) {
 struct Window {
     run: Run,
     spotify: FakeSpotify,
+    speaker: FakeSpeaker,
     folder: tempfile::TempDir,
 }
 
@@ -49,7 +50,8 @@ impl Window {
         }
         let songs = LocalSongs::new(folder.path().into(), None);
         let spotify = FakeSpotify::new();
-        let fake = spotify.clone();
+        let speaker = FakeSpeaker::on(&spotify, SOLOIST_ID, SOLOIST_ID);
+        let (fake, own) = (spotify.clone(), speaker.clone());
         let run = Run::with(move |start| {
             let source = start.source;
             let known: Vec<Track> = source.playlists().unwrap().iter().flat_map(|p| source.playlist(&p.uri).unwrap().tracks).collect();
@@ -58,13 +60,13 @@ impl Window {
             }
             fake.play_through();
             prepare(&fake);
-            let speaker = (playback == Playback::Ready).then(|| FakeSpeaker::on(&fake, SOLOIST_ID, SOLOIST_ID).make());
+            let speaker = (playback == Playback::Ready).then(|| own.make());
             let resolve: markify_core::connect::Resolve = Arc::new(move |uris: &[String]| uris.iter().filter_map(|u| known.iter().find(|t| t.uri == *u).cloned()).collect());
             let connect = Connect::start(Arc::new(fake.clone()), Options { device_id: link::observer_id(), resolve: Some(resolve) });
             connect.wait_for(Duration::from_secs(10), |s| s.online).expect("online");
             session::Start { playback, ..session::fixture_with_files(source, &songs, connect, speaker) }
         });
-        let mut window = Window { run, spotify, folder };
+        let mut window = Window { run, spotify, speaker, folder };
         window.run.wait_for("the folder is read", |app| app.library.loaded && app.local_songs.as_ref().unwrap().contents().read && app.library.playlists[0].track_count == 3);
         window
     }
@@ -80,6 +82,14 @@ impl Window {
         self.run.act(|app, _, cx| app.navigate(Route::Playlist(LOCAL_FILES.into()), cx));
         self.run.settle();
         self.run.page()
+    }
+
+    /// Another name for this Mac, typed in Settings and saved with ↩
+    fn save_name(&mut self, name: &str) {
+        self.keys("cmd-,");
+        self.run.act(|app, window, cx| app.type_speaker_name(name, window, cx));
+        self.keys("cmd-,");
+        self.keys("enter");
     }
 
     fn keys(&mut self, keys: &str) {
@@ -270,6 +280,54 @@ fn the_folder_read_again_changes_what_shows() {
     w.run.act(|app, _, cx| app.rescan_local_files(cx));
     w.run.wait_for("no folder", |app| matches!(&app.page, Page::Playlist(p) if p.tracks.is_empty()) && app.library.playlists[0].track_count == 0);
     assert!(w.run.act(|app, _, cx| app.local_files_state(cx).is_some()));
+}
+
+#[::core::prelude::v1::test]
+fn renaming_this_mac_while_a_file_plays_stops_nothing() {
+    let mut w = Window::new();
+    let page = w.run.open(MIXED);
+    w.run.act(|app, _, cx| app.play_row(2, cx));
+    w.hear(&page.tracks[2].uri);
+    w.save_name("Attic");
+    w.run.wait_for("renaming", |app| matches!(app.now.rename, Some(Rename::UnderWay(_))));
+    w.speaker.ends_for_rename();
+    assert!(w.run.act(|app, _, _| app.route == Route::Settings && app.now.is_current(&page.tracks[2].uri) && app.now.playing));
+    // Spotify's song after it waits
+    w.run.wait_for("the next one waits", |app| app.now.is_current(&page.tracks[3].uri) && app.now.loading);
+    assert!(w.spotify.commands().is_empty());
+    w.speaker.comes_up_as(SOLOIST_ID);
+    w.hear(&page.tracks[3].uri);
+    assert!(w.run.act(|app, _, _| app.now.rename.is_none() && app.now.speaker_name.as_ref().unwrap().as_str() == "Attic" && app.toast.is_none()));
+    w.told_spotify_nothing();
+}
+
+#[::core::prelude::v1::test]
+fn renaming_this_mac_over_a_mixed_playlist_keeps_its_place() {
+    let mut w = Window::new();
+    let page = w.run.open(MIXED);
+    let (first, file) = (page.tracks[0].uri.clone(), page.tracks[1].uri.clone());
+    w.spotify.set_duration(&first, 60_000);
+    w.run.act(|app, _, cx| app.play_row(0, cx));
+    w.hear(&first);
+    w.save_name("Attic");
+    w.run.wait_for("the name waits", |app| matches!(app.now.rename, Some(Rename::Waiting { restart_now: RestartNow::CutsOffASong, .. })));
+    w.run.act(|app, _, cx| app.press_rename_now(cx));
+    w.run.wait_for("renaming", |app| matches!(app.now.rename, Some(Rename::UnderWay(_))));
+    w.speaker.ends_for_rename();
+    w.run.wait_for("the song stopped", |app| !app.now.playing);
+    w.run.act(|app, _, _| assert!(app.now.is_current(&first) && app.now.upcoming[0].uri == file && app.now.context_uri.as_deref() == Some(&page.uri)));
+    // Space asks for it again, and takes that back
+    w.keys("space");
+    w.run.wait_for("it waits", |app| app.now.playing && app.now.loading);
+    w.keys("space");
+    w.run.wait_for("taken back", |app| !app.now.playing && !app.now.loading);
+    // The file needs no speaker
+    w.keys("cmd-right");
+    w.hear(&file);
+    w.speaker.comes_up_as(SOLOIST_ID);
+    w.hear(&page.tracks[2].uri);
+    w.hear(&page.tracks[3].uri);
+    w.told_spotify_nothing();
 }
 
 /// Keeps what it's asked for

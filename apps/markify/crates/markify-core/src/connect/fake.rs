@@ -886,6 +886,19 @@ impl FakeSpeaker {
         *self.comes_back.lock().unwrap_or_else(|e| e.into_inner()) = Some(after);
     }
 
+    /// The Soloist that's restarted for a name has ended, and what it
+    /// played with it; the next one isn't up
+    pub fn ends_for_rename(&self) {
+        let (fake, own_id) = self.tied.as_ref().expect("a speaker on a fake account");
+        let id = own_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if fake.active().as_deref() == Some(id.as_str()) {
+            fake.stop_everything();
+        }
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(s.stopping, "it wasn't being restarted");
+        s.stopping = false;
+    }
+
     /// The Soloist that was restarted for a name is up, says it's `id` and
     /// holds nothing, and Spotify lists it
     pub fn comes_up_as(&self, id: &str) {
