@@ -10,7 +10,7 @@ installing or launching, run `script/app --bundle-only`. See the
 Spotify's device list names each Mac's Markify after the computer: "Sam’s MacBook Pro" is "Sam’s
 MacBook Markify", and "juniper" is "Juniper Markify". Settings (⌘,) changes the name. Soloist takes a
 new one only as it starts, so Markify restarts it at once, or, while a song may be playing on this
-Mac, leaves it until Markify next opens unless you say so. `markify-cli playback status` says the name
+Mac, leaves it until Markify restarts unless you say so. `markify-cli playback status` says the name
 Markify keeps. The rule, and the file that holds a name of your own, are in
 `crates/markify-core/src/soloist/speaker_name.rs`.
 
