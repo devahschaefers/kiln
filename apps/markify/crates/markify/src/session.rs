@@ -23,6 +23,8 @@
 //! * `MARKIFY_FIXTURE_ACCOUNT=<throwaway folder>`: the run is signed in while
 //!   `<folder>/support/credentials.json` is there (any contents), and signing
 //!   out clears that folder for real
+//! * `MARKIFY_FIXTURE_SIGN_IN=yes|no|none`: what the pretend browser comes
+//!   back with when "Sign in" is pressed (none, as if it were left open)
 //! * `MARKIFY_FIXTURE_FAIL_PART=albums|artists`: only that part of the
 //!   library fails (offline), for the partial-failure line
 //! * `MARKIFY_FIXTURE_EMPTY=1`: a new account with nothing saved
@@ -38,6 +40,10 @@
 //!   9" plays a fixture song (playing or paused, 37% in), Markify itself
 //!   plays it with a song queued and autoplay after the album, or nothing
 //!   plays anywhere. No network.
+//! * `MARKIFY_FIXTURE_LOCAL=<folder>`: Local Files holds the music in that
+//!   folder (made up by `cargo run -p markify-core --example
+//!   local_files_demo -- <folder>`), and the first playlist has some of it.
+//!   Played into silence, over the pretend Spotify.
 //! * `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a
 //!   throwaway library mirror that syncs from the library's fake Spotify
 //!
@@ -52,10 +58,15 @@
 //! nothing plays.
 
 use crate::account::{Account, Dirs};
+use crate::sign_in::{open_in_browser, SignInMeans};
 use markify_core::api::Live;
 use markify_core::artwork::Artwork;
 use markify_core::engine;
 use markify_core::connect::player::MakeSpeaker;
+use markify_core::live_player::Output;
+use markify_core::local_files::mixed_player::LocalPlayback;
+use markify_core::local_files::output::{self, Volume};
+use markify_core::local_files::{LocalSongs, WithLocalFiles, LOCAL_FILES};
 use markify_core::player::{Backend, BackendEvent, EventSink, SimBackend};
 use markify_core::session::{Session, SessionConfig};
 use markify_core::soloist::{KeptSpeakerName, SpeakerName};
@@ -94,6 +105,9 @@ pub struct SetupStep {
 pub struct Start {
     pub mode: Mode,
     pub source: Arc<dyn Source>,
+    /// The owner's own music files (`source` has them in it, and `player`
+    /// plays them)
+    pub local_songs: Option<LocalSongs>,
     pub player: PlayerKind,
     pub playback: Playback,
     /// Where real covers come from (live runs)
@@ -103,6 +117,8 @@ pub struct Start {
     pub mirror: Option<crate::mirror::Mirror>,
     /// Signed in, and able to sign out
     pub account: Option<Account>,
+    /// How this run signs in
+    pub sign_in_means: SignInMeans,
 }
 
 /// What drives the player
@@ -114,7 +130,12 @@ pub enum PlayerKind {
     /// (Soloist, when it's set up) or any of the owner's devices. Spotify
     /// owns the queue. Live runs, and fixture runs with
     /// `MARKIFY_REMOTE_FIXTURE` (a pretend Spotify).
-    Connect { connect: markify_core::connect::Connect, speaker: Option<MakeSpeaker> },
+    Connect {
+        connect: markify_core::connect::Connect,
+        speaker: Option<MakeSpeaker>,
+        /// What plays the owner's files in turn with Spotify's songs
+        local: Option<LocalPlayback>,
+    },
 }
 
 impl PlayerKind {
@@ -156,6 +177,20 @@ pub fn kept_speaker_name() -> KeptSpeakerName {
     KeptSpeakerName::within(&support, default)
 }
 
+/// Real in the owner's runs alone. Fixture runs and tests pretend
+/// (`MARKIFY_FIXTURE_SIGN_IN`), and an agent's live run can't sign in.
+fn sign_in_means() -> SignInMeans {
+    use markify_core::sign_in::{pretend, Spotify};
+    let (dirs, start) = (account_dirs(), Arc::new(start));
+    if fixture_requested() || cfg!(test) {
+        let answer = pretend::BrowserAnswer::named(env_set("MARKIFY_FIXTURE_SIGN_IN").as_deref().unwrap_or("none"));
+        let dirs = dirs.or_else(|| Some(Dirs::within(&std::env::temp_dir().join(format!("markify-fixture-account-{}", std::process::id())))));
+        return SignInMeans { accounts: Arc::new(pretend::Accounts), open_page: Arc::new(move |page| pretend::visit(page, answer)), dirs, start };
+    }
+    let dirs = dirs.filter(|_| env_set("MARKIFY_NO_SYNC").is_none());
+    SignInMeans { accounts: Arc::new(Spotify), open_page: Arc::new(open_in_browser), dirs, start }
+}
+
 /// What this run starts as: also after signing in again
 pub fn start() -> Start {
     if let Some(dirs) = account_dirs() {
@@ -173,6 +208,7 @@ pub fn start() -> Start {
     }
     if fixture_requested() {
         let fixture: Arc<dyn Source> = Arc::new(Fixture::generate(1));
+        let local_songs = kiln_core::env::path("MARKIFY_FIXTURE_LOCAL").map(|folder| LocalSongs::new(folder, None));
         let staged = Staged {
             inner: fixture,
             delay: env_set("MARKIFY_FIXTURE_DELAY").and_then(|v| v.parse().ok()).map(Duration::from_millis),
@@ -182,6 +218,7 @@ pub fn start() -> Start {
             empty: env_set("MARKIFY_FIXTURE_EMPTY").is_some(),
             long: env_set("MARKIFY_FIXTURE_LONG").is_some(),
             big: env_set("MARKIFY_FIXTURE_BIG").and_then(|v| v.parse().ok()),
+            local_rows: local_songs.as_ref().map(fixture_local_rows).unwrap_or_default(),
         };
         let source: Arc<dyn Source> = if staged.is_plain() { staged.inner } else { Arc::new(staged) };
         let (source, mirror) = fixture_mirror(source);
@@ -189,11 +226,14 @@ pub fn start() -> Start {
             Some("setup") => example_setup(),
             _ => Playback::Ready,
         };
-        let player = env_set("MARKIFY_REMOTE_FIXTURE").and_then(|mode| fixture_connect_player(&mode, source.clone())).unwrap_or_else(PlayerKind::simulated);
+        // Files are played beside the pretend Spotify, never the simulated player
+        let remote = env_set("MARKIFY_REMOTE_FIXTURE").or(local_songs.is_some().then(|| "none".to_string()));
+        let player = remote.and_then(|mode| fixture_connect_player(&mode, source.clone(), local_songs.as_ref())).unwrap_or_else(PlayerKind::simulated);
         // Nothing real to close; the folder is a throwaway one, or nowhere
         let dirs = account_dirs().unwrap_or_else(|| Dirs::within(&std::env::temp_dir().join(format!("markify-fixture-account-{}", std::process::id()))));
         let account = Some(Account { dirs, close: Box::new(|| {}) });
-        return Start { mode: Mode::Fixture, source, player, playback, art: None, mirror, account };
+        let source = with_local_files(source, local_songs.as_ref());
+        return Start { mode: Mode::Fixture, source, local_songs, player, playback, art: None, mirror, account, sign_in_means: sign_in_means() };
     }
     live()
 }
@@ -201,7 +241,18 @@ pub fn start() -> Start {
 /// A fixture run over `source`, for the tests that drive the whole app
 #[cfg(all(test, feature = "screenshots"))]
 pub fn fixture_over(source: Arc<dyn Source>) -> Start {
-    Start { mode: Mode::Fixture, source, player: PlayerKind::simulated(), playback: Playback::Ready, art: None, mirror: None, account: None }
+    Start { mode: Mode::Fixture, source, local_songs: None, player: PlayerKind::simulated(), playback: Playback::Ready, art: None, mirror: None, account: None, sign_in_means: sign_in_means() }
+}
+
+/// The same with the owner's files: the first playlist has some of them in
+/// it, and they play in turn with the songs of `connect`'s pretend Spotify
+#[cfg(all(test, feature = "screenshots"))]
+pub fn fixture_with_files(source: Arc<dyn Source>, songs: &LocalSongs, connect: markify_core::connect::Connect, speaker: Option<MakeSpeaker>) -> Start {
+    let local_rows = fixture_local_rows(songs);
+    let source: Arc<dyn Source> = Arc::new(Staged { inner: source, delay: None, page_delay: None, fail: None, fail_part: None, empty: false, long: false, big: None, local_rows });
+    let stored = source.clone();
+    let local = Some(local_playback(songs, move |uri| stored.playlist(uri).ok().map(|p| p.tracks)));
+    Start { player: PlayerKind::Connect { connect, speaker, local }, local_songs: Some(songs.clone()), ..fixture_over(with_local_files(source, Some(songs))) }
 }
 
 /// `MARKIFY_FIXTURE_MIRROR=1` (screenshot builds): the UI reads a throwaway
@@ -248,12 +299,13 @@ fn fixture_mirror(source: Arc<dyn Source>) -> (Arc<dyn Source>, Option<crate::mi
 }
 
 /// Spotify Connect over a pretend Spotify, as `mode` says
-/// (`crate::elsewhere::fixture_player`)
-pub fn fixture_connect_player(mode: &str, source: Arc<dyn Source>) -> Option<PlayerKind> {
+/// (`crate::elsewhere::fixture_player`), and `songs` in turn with its songs
+pub fn fixture_connect_player(mode: &str, source: Arc<dyn Source>, songs: Option<&LocalSongs>) -> Option<PlayerKind> {
     let album = fixture_remote_album(source.as_ref())?;
     let others = fixture_others(source.as_ref(), &album);
-    let (connect, speaker) = crate::elsewhere::fixture_player(mode, &album, &others, fixture_resolve(source))?;
-    Some(PlayerKind::Connect { connect, speaker: Some(speaker) })
+    let (connect, speaker) = crate::elsewhere::fixture_player(mode, &album, &others, fixture_resolve(source.clone()))?;
+    let local = songs.map(|songs| local_playback(songs, move |uri| source.playlist(uri).ok().map(|p| p.tracks)));
+    Some(PlayerKind::Connect { connect, speaker: Some(speaker), local })
 }
 
 /// No sign-in on this Mac (yet, or any more)
@@ -261,12 +313,50 @@ pub fn signed_out() -> Start {
     Start {
         mode: Mode::SignedOut("Sign in to Spotify".into()),
         source: Arc::new(Empty),
+        local_songs: None,
         player: PlayerKind::simulated(),
         playback: Playback::Ready,
         art: None,
         mirror: None,
         account: None,
+        sign_in_means: sign_in_means(),
     }
+}
+
+/// `source` with the owner's files in it
+fn with_local_files(source: Arc<dyn Source>, songs: Option<&LocalSongs>) -> Arc<dyn Source> {
+    match songs {
+        Some(songs) => Arc::new(WithLocalFiles::new(source, songs.clone())),
+        None => source,
+    }
+}
+
+/// How the owner's files are played in this run. `stored`: a playlist's
+/// songs, if they're at hand (it must not ask Spotify).
+pub fn local_playback(songs: &LocalSongs, stored: impl Fn(&str) -> Option<Vec<Track>> + Send + Sync + 'static) -> LocalPlayback {
+    // As `soloist_speaker`: one volume for all that plays on this Mac
+    let saved = (Output::from_env() == Output::Device).then(|| saved_volume(&volume_file())).flatten();
+    let volume = Volume::new(saved.unwrap_or(0.7));
+    let folder = songs.clone();
+    LocalPlayback {
+        songs: songs.clone(),
+        output: output::of_this_run(&volume),
+        volume,
+        songs_of: Arc::new(move |uri| if uri == LOCAL_FILES { Some(folder.contents().tracks.as_ref().clone()) } else { stored(uri) }),
+    }
+}
+
+/// Rows a playlist may have of local songs, as Spotify lists them: three in
+/// the folder, one of them twice, one that's nowhere, and one that could be
+/// either of two files (see `examples/local_files_demo.rs`)
+fn fixture_local_rows(songs: &LocalSongs) -> Vec<(usize, Track)> {
+    songs.read();
+    let tracks = songs.contents().tracks;
+    let uri = |i: usize| tracks.get(i).map(|t| t.uri.clone());
+    let missing = "spotify:local:Nora+Vale:Kitchen+Tapes:The+One+That+Got+Away:201".to_string();
+    let either = "spotify:local:Harbour+Lights::Winter+Song:0".to_string();
+    let rows = [(1, uri(0)), (2, uri(1)), (4, Some(missing)), (6, Some(either)), (7, uri(2)), (9, uri(0))];
+    rows.into_iter().filter_map(|(at, uri)| Some((at, markify_core::api::metadata::local_track(&uri?)?))).collect()
 }
 
 /// The owner's account: library, search and covers live; playback once an
@@ -299,6 +389,27 @@ fn live() -> Start {
         };
         Account { dirs: Dirs::real(), close: Box::new(close) }
     });
+    // The mirror: one handle for the UI, opened here on the main path
+    // before any sync thread opens its own. Without it, everything is live.
+    let live_source: Arc<dyn Source> = Arc::new(LiveSource { live: live.clone() });
+    let (source, mirror) = match crate::mirror::MirrorSource::open(&crate::mirror::library_path(), live_source.clone()) {
+        Ok(m) => {
+            let m = Arc::new(m);
+            let live = live.clone();
+            let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
+                let live = live.clone();
+                crate::mirror::start_sync(crate::mirror::library_path(), move || live.get())
+            });
+            (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
+        }
+        Err(e) => {
+            log::warn!("library mirror unavailable, reading Spotify directly: {e}");
+            (live_source, None)
+        }
+    };
+    // The owner's own music files. Not in an agent's run: it reads nothing
+    // of the owner's that it can do without.
+    let local_songs = env_set("MARKIFY_NO_SYNC").is_none().then(|| LocalSongs::new(LocalSongs::standard_folder(), Some(Dirs::real().local_files_folder())));
     // The player: Spotify Connect, through Markify's hidden controller.
     // Not on an agent's run: MARKIFY_NO_SYNC keeps those off the account
     // (registering the controller is a write), and nothing plays.
@@ -325,7 +436,9 @@ fn live() -> Start {
         let connect = Connect::start(Arc::new(link), Options { device_id, resolve: Some(resolve) });
         // Spotify's own name for Liked Songs, learned once and kept
         connect.keep_liked_alias(markify_core::session::support_dir().join("liked-songs-alias"));
-        PlayerKind::Connect { connect, speaker: soloist_speaker() }
+        let stored = mirror.as_ref().map(|m| m.source.clone());
+        let local = local_songs.as_ref().map(|songs| local_playback(songs, move |uri| stored.as_ref()?.stored_playlist(uri).map(|p| p.tracks)));
+        PlayerKind::Connect { connect, speaker: soloist_speaker(), local }
     };
     // Covers through the core's disk cache; it calls back on its fetcher
     // threads, or at once (from memory, or with None for no art)
@@ -337,31 +450,16 @@ fn live() -> Start {
         }
         Artwork::global().get(art, px, done)
     });
-    // The mirror: one handle for the UI, opened here on the main path
-    // before any sync thread opens its own. Without it, everything is live.
-    let live_source: Arc<dyn Source> = Arc::new(LiveSource { live: live.clone() });
-    let (source, mirror) = match crate::mirror::MirrorSource::open(&crate::mirror::library_path(), live_source.clone()) {
-        Ok(m) => {
-            let m = Arc::new(m);
-            let start: Arc<dyn Fn() -> crate::mirror::SyncHandle + Send + Sync> = Arc::new(move || {
-                let live = live.clone();
-                crate::mirror::start_sync(crate::mirror::library_path(), move || live.get())
-            });
-            (m.clone() as Arc<dyn Source>, Some(crate::mirror::Mirror { source: m, start }))
-        }
-        Err(e) => {
-            log::warn!("library mirror unavailable, reading Spotify directly: {e}");
-            (live_source, None)
-        }
-    };
     Start {
         mode: Mode::Live,
-        source,
+        source: with_local_files(source, local_songs.as_ref()),
+        local_songs,
         player,
         playback: live_setup(),
         art: Some(art),
         mirror,
         account,
+        sign_in_means: sign_in_means(),
     }
 }
 
@@ -399,7 +497,6 @@ pub fn live_setup() -> Playback {
 /// with the player (a silent, idle Connect device, as Spotify's desktop
 /// app is one) and plays only what Connect commands ask for.
 fn soloist_speaker() -> Option<MakeSpeaker> {
-    use markify_core::live_player::Output;
     use markify_core::soloist::{self, backend::SoloistOptions, process::ProcessConfig, speaker::Speaker};
     if engine::decide(engine::SoloistSetup::read()).engine != Some(engine::Engine::Soloist) {
         return None;
@@ -743,6 +840,8 @@ struct Staged {
     long: bool,
     /// Liked Songs and the first playlist hold this many songs
     big: Option<usize>,
+    /// Songs put into the first playlist, each at its place
+    local_rows: Vec<(usize, Track)>,
 }
 
 /// Stretch `s` with more words until it's `n` characters
@@ -760,7 +859,7 @@ fn stretched(s: &str, n: usize) -> String {
 
 impl Staged {
     fn is_plain(&self) -> bool {
-        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long && self.big.is_none()
+        self.delay.is_none() && self.page_delay.is_none() && self.fail.is_none() && self.fail_part.is_none() && !self.empty && !self.long && self.big.is_none() && self.local_rows.is_empty()
     }
 
     /// `MARKIFY_FIXTURE_BIG`: is this the first playlist (or Liked Songs)?
@@ -929,6 +1028,12 @@ impl Source for Staged {
         if let Some(n) = self.big.filter(|_| self.is_big(uri)) {
             p.tracks = Self::big_tracks(&p.tracks, n);
             p.track_count = n as u32;
+        }
+        if !self.local_rows.is_empty() && self.inner.playlists().is_ok_and(|all| all.first().is_some_and(|first| first.uri == uri)) {
+            for (at, row) in &self.local_rows {
+                p.tracks.insert((*at).min(p.tracks.len()), row.clone());
+            }
+            p.track_count = p.tracks.len() as u32;
         }
         if self.empty {
             p.tracks.clear();

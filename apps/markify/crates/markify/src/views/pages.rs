@@ -13,6 +13,7 @@ use hearth::music::*;
 use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
+use markify_core::local_files::LOCAL_FILES;
 use markify_core::*;
 use std::rc::Rc;
 
@@ -646,7 +647,7 @@ impl MarkifyApp {
             } else {
                 // Say why it's grey, where the verbs would be, as far from
                 // the duration as their glyphs
-                vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child("Not available").into_any_element()]
+                vec![div().pr(px(ROW_ICON_INSET)).text_size(px(12.5)).text_color(c(META)).whitespace_nowrap().child(self.why_unavailable(t)).into_any_element()]
             };
             let artist_marks = word_marks(&words, &artists);
             let row = TrackRow {
@@ -946,10 +947,10 @@ impl MarkifyApp {
                         .on_click(cx.listener(|this, _, _, cx| this.place_page(Placement::Last, cx))),
                 )
             });
-        // The owner's own playlist: its details, and deleting it (an empty
+        // Local Files: its folder. The owner's own playlist: its details, and deleting it (an empty
         // one's too)
         let own = match &self.page {
-            Page::Playlist(p) if p.owned => Some(p.uri.clone()),
+            Page::Playlist(p) if p.owned || p.uri == LOCAL_FILES => Some(p.uri.clone()),
             _ => None,
         };
         let actions = div().mt(px(20.)).mb(px(22.)).flex().items_center().gap(px(14.)).child(actions).children(own.map(|uri| {
@@ -1076,19 +1077,22 @@ impl MarkifyApp {
             (artwork(image, color, self.header_art()).into_any_element(), color.map(art_tint))
         };
         let total: u64 = playlist.tracks.iter().map(|t| t.duration_ms).sum();
-        let facts = self.facts(
-            Some((playlist.owner.clone(), None)),
-            // Not "0 songs, 0 min"
-            vec![if playlist.tracks.is_empty() {
-                "No songs yet".to_string()
-            } else {
-                format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))
-            }],
-            cx,
-        );
+        // Not "0 songs, 0 min"
+        let count = if playlist.tracks.is_empty() {
+            "No songs yet".to_string()
+        } else {
+            format!("{}, {}", fmt_count(playlist.tracks.len(), "song", "songs"), fmt_total(total))
+        };
+        let files = playlist.uri == LOCAL_FILES;
+        let (lead, rest) = if files { self.local_folder_facts(count) } else { (playlist.owner.clone(), vec![count]) };
+        let facts = self.facts(Some((lead, None)), rest, cx);
         let mut header = self.collection_header(
             art,
-            if liked { "" } else { "Playlist" },
+            match playlist.uri.as_str() {
+                LIKED_SONGS => "",
+                LOCAL_FILES => "On this Mac",
+                _ => "Playlist",
+            },
             &playlist.name,
             facts,
             Some(playlist.description.clone()),
@@ -1115,6 +1119,9 @@ impl MarkifyApp {
                     .child(text_action("stale-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.reload_page(cx)))).ml(px(-2.)))
                     .into_any_element(),
             );
+        }
+        if let Some(state) = files.then(|| self.local_files_state(cx)).flatten() {
+            header.push(state);
         }
         self.plan_rows(playlist.tracks.len(), TRACK_ROW);
         let rows = self.track_rows("playlist-track", &playlist.tracks, Rows::List, cx);

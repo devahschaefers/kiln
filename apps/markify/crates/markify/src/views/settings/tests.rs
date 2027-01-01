@@ -38,7 +38,7 @@ impl OnSettings {
     /// (`crate::elsewhere::fixture_player`)
     fn connected(mode: &str) -> OnSettings {
         let mut on = OnSettings::with(|mut start| {
-            start.player = session::fixture_connect_player(mode, start.source.clone()).unwrap();
+            start.player = session::fixture_connect_player(mode, start.source.clone(), None).unwrap();
             start
         });
         on.wait("this Mac's speaker is there", |app| app.now.devices.iter().any(|d| d.ours));

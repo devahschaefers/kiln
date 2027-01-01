@@ -316,14 +316,14 @@ impl MarkifyApp {
     }
 
     /// The page's picked rows and cursor, by URI (rows move under them)
-    fn picked_uris(&self) -> (Vec<String>, Option<String>) {
+    pub(crate) fn picked_uris(&self) -> (Vec<String>, Option<String>) {
         let Some((_, tracks)) = self.page_tracks() else { return (Vec::new(), None) };
         let uri = |i: usize| tracks.get(i).map(|t| t.uri.clone());
         (self.sel.indices().into_iter().filter_map(uri).collect(), self.sel.cursor.and_then(uri))
     }
 
     /// Pick the same songs again after the rows moved
-    fn repick(&mut self, (picked, cursor): (Vec<String>, Option<String>)) {
+    pub(crate) fn repick(&mut self, (picked, cursor): (Vec<String>, Option<String>)) {
         let Some((_, tracks)) = self.page_tracks() else { return };
         let uris: Vec<&str> = tracks.iter().map(|t| t.uri.as_str()).collect();
         let rows: Vec<usize> = picked.iter().filter_map(|u| crate::selection::position_of(uris.iter().copied(), Some(u))).collect();

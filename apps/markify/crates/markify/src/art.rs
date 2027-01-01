@@ -128,12 +128,49 @@ pub fn every_size(picture: &image::RgbaImage) -> Vec<(u32, Decoded)> {
     BUCKETS.into_iter().map(|px| (px, decode(Some(fitted(picture, px))))).collect()
 }
 
-/// Draw a generated (fixture) cover at `px`×`px`
+/// A cover that's made or read on this Mac, at `px`×`px` (not on the UI's
+/// thread)
 pub fn generated(art: &Art, px: u32) -> Option<image::RgbaImage> {
     match art {
         Art::Generated(seed) => Some(markify_core::fixture::cover(*seed, px)),
+        Art::InFile(path) => markify_core::artwork::in_file(path, px).map(|picture| fitted(&picture, px)),
+        Art::LocalFiles => Some(local_files_tile(px)),
         _ => None,
     }
+}
+
+/// The Local Files tile: a folder with a note in it
+fn local_files_tile(px: u32) -> image::RgbaImage {
+    const TOP: [f32; 3] = [62., 124., 143.];
+    const BOTTOM: [f32; 3] = [29., 62., 92.];
+    const FOLDER: [f32; 3] = [240., 246., 248.];
+    /// Looks this often along each side of a pixel, for smooth edges
+    const LOOKS: u32 = 4;
+    /// Inside a rectangle with round corners (all in parts of the tile)
+    fn in_round(x: f32, y: f32, [left, top, right, bottom]: [f32; 4], r: f32) -> bool {
+        let dx = (left + r - x).max(x - (right - r)).max(0.);
+        let dy = (top + r - y).max(y - (bottom - r)).max(0.);
+        dx * dx + dy * dy <= r * r
+    }
+    let folder = |x: f32, y: f32| in_round(x, y, [0.25, 0.30, 0.49, 0.50], 0.035) || in_round(x, y, [0.25, 0.365, 0.75, 0.70], 0.04);
+    let note = |x: f32, y: f32| {
+        let (dx, dy) = ((x - 0.468) / 0.046, (y - 0.606) / 0.038);
+        dx * dx + dy * dy <= 1. || in_round(x, y, [0.494, 0.445, 0.514, 0.606], 0.008) || in_round(x, y, [0.494, 0.445, 0.572, 0.482], 0.01)
+    };
+    image::RgbaImage::from_fn(px, px, |i, j| {
+        let mut lit = 0;
+        for look in 0..LOOKS * LOOKS {
+            let at = |p: u32, k: u32| (p as f32 + (k as f32 + 0.5) / LOOKS as f32) / px as f32;
+            let (x, y) = (at(i, look % LOOKS), at(j, look / LOOKS));
+            lit += (folder(x, y) && !note(x, y)) as u32;
+        }
+        let (down, lit) = ((i + j) as f32 / (2 * px) as f32, lit as f32 / (LOOKS * LOOKS) as f32);
+        let channel = |c: usize| {
+            let ground = TOP[c] + (BOTTOM[c] - TOP[c]) * down;
+            (ground + (FOLDER[c] - ground) * lit) as u8
+        };
+        image::Rgba([channel(0), channel(1), channel(2), 255])
+    })
 }
 
 /// Four `tiles` (each about `px / 2` square) as a 2×2 grid, `px`×`px`,

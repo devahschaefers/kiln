@@ -118,6 +118,9 @@ impl PlaylistDialog {
 impl MarkifyApp {
     /// What the owner can do to one of their own playlists, for its menus
     pub fn manage_entries(&self, uri: &str) -> Vec<MenuEntry> {
+        if uri == markify_core::local_files::LOCAL_FILES {
+            return self.local_files_entries();
+        }
         if !self.shown_playlist(uri).is_some_and(|p| p.owned) {
             return Vec::new();
         }

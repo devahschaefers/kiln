@@ -21,8 +21,13 @@ mod frame_stats;
 mod interact;
 mod keys;
 mod links;
+mod local_files;
 mod mirror;
 mod playlist_edits;
+#[cfg(all(test, feature = "screenshots"))]
+mod local_files_tests;
+#[cfg(all(test, feature = "screenshots"))]
+mod sign_in_tests;
 #[cfg(all(test, feature = "screenshots"))]
 mod devices_menu_tests;
 #[cfg(all(test, feature = "screenshots"))]
@@ -31,6 +36,7 @@ mod prefetch;
 mod recents;
 mod selection;
 mod session;
+mod sign_in;
 #[cfg(all(test, feature = "screenshots"))]
 mod sign_out_tests;
 mod song_drag;

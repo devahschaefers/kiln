@@ -5,8 +5,8 @@
 //!   moves when the real thing lands.
 //! * **Failing:** a glyph in a soft circle, a title in the owner's terms, a
 //!   sentence, and what to do. Waits Markify can sit out (offline, rate
-//!   limited) count down and retry by themselves. Signed out offers the
-//!   sign-in command to copy. No modals, no red.
+//!   limited) count down and retry by themselves. Signed out offers to
+//!   sign in, in the browser. No modals, no red.
 //! * **Empty:** what isn't there yet, and what would fill it.
 //! * **Set up playback:** what playback needs, step by step, while
 //!   browsing and the queue keep working.
@@ -76,8 +76,7 @@ impl MarkifyApp {
     /// A problem, with what the owner can do about it. Waits Markify sits
     /// out by itself (offline, rate limited) show the countdown; a rate
     /// limit offers no "Try again", since trying sooner only makes it
-    /// longer. Signed out offers the sign-in command: Markify never signs
-    /// in by itself.
+    /// longer. Signed out offers to sign in: Markify never does by itself.
     pub fn problem_state(
         &mut self,
         problem: &Problem,
@@ -87,7 +86,7 @@ impl MarkifyApp {
     ) -> AnyElement {
         let action = match problem {
             Problem::RateLimited(_) => None,
-            Problem::SignedOut => Some(self.sign_in_action("Run it in Terminal, then reopen Markify", cx)),
+            Problem::SignedOut => Some(self.sign_in_action(cx)),
             Problem::Offline | Problem::Other(_) => {
                 Some(outline_button("problem-retry", "Try again", Box::new(cx.listener(move |this, _, _, cx| retry(this, cx)))).into_any_element())
             }
@@ -103,22 +102,11 @@ impl MarkifyApp {
         message(problem_icon(problem), problem.title(), problem.detail(), Some(actions.into_any_element())).into_any_element()
     }
 
-    /// "Copy sign-in command", and where to run it
-    fn sign_in_action(&mut self, how: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(10.))
-            .child(outline_button("sign-in-copy", "Copy sign-in command", Box::new(cx.listener(|this, _, _, cx| this.copy_sign_in(cx)))))
-            .child(div().text_size(px(12.5)).text_color(c(META)).child(how))
-            .into_any_element()
-    }
-
     /// The first run, before there's any sign-in on this Mac
     pub fn first_run(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // (The window notices the sign-in by itself: `watch_sign_in`)
-        let actions = self.sign_in_action("Run it in Terminal", cx);
+        // (One made elsewhere, with Markify's CLI, is noticed too:
+        // `watch_sign_in`)
+        let actions = self.sign_in_action(cx);
         message(
             "icons/log-in.svg",
             "Sign in to Spotify",
@@ -167,7 +155,7 @@ impl MarkifyApp {
     /// "You're offline · your library, last synced 2 hr ago · trying again in 15 s"
     fn cached_line(&self, problem: &Problem, synced_at: i64, cx: &mut Context<Self>) -> AnyElement {
         let now = now_ms().unwrap_or(synced_at);
-        let rate_limited = matches!(problem, Problem::RateLimited(_));
+        let (rate_limited, signed_out) = (matches!(problem, Problem::RateLimited(_)), self.sign_in_expired());
         div()
             .mt(px(14.))
             .flex()
@@ -178,8 +166,9 @@ impl MarkifyApp {
             .child(svg().path(problem_icon(problem)).size(px(14.)).text_color(c(META)))
             .child(div().truncate().child(format!("{} · your library, last synced {}", problem.title(), since(now - synced_at))))
             .when_some(self.library.retry_at, |d, at| d.child(div().font_features(tabular()).text_color(c(META)).child(format!("· {}", countdown(at).to_lowercase()))))
+            .when(signed_out, |d| d.child(self.sign_in_text_action(cx)))
             // Spotify asked for a pause: no button that asks again
-            .when(!rate_limited, |d| d.child(text_action("cached-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.load_library(cx)))).ml(px(-2.))))
+            .when(!rate_limited && !signed_out, |d| d.child(text_action("cached-retry", "Try again", true, Box::new(cx.listener(|this, _, _, cx| this.load_library(cx)))).ml(px(-2.))))
             .into_any_element()
     }
 

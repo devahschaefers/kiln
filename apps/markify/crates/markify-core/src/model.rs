@@ -18,6 +18,8 @@ pub enum Art {
     /// The picture in a music file's tags (a file on this Mac, never sent
     /// anywhere). One without a picture shows as no cover.
     InFile(std::path::PathBuf),
+    /// The tile that stands for the Local Files list
+    LocalFiles,
 }
 
 impl Art {

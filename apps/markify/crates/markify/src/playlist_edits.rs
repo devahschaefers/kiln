@@ -400,7 +400,8 @@ impl MarkifyApp {
         self.writes.made += 1;
         let temp = format!("{BEING_MADE}{}", self.writes.made);
         let art = songs.first().map(|t| t.album.art.clone()).unwrap_or_default();
-        self.library.playlists.insert(0, Playlist {
+        let first = self.library.first_of_spotifys();
+        self.library.playlists.insert(first, Playlist {
             uri: temp.clone(),
             name: name.clone(),
             description: description.clone(),
@@ -437,7 +438,10 @@ impl MarkifyApp {
                         this.library.playlists.retain(|p| p.uri != uri);
                         match at {
                             Some(i) => this.library.playlists[i] = made.clone(),
-                            None => this.library.playlists.insert(0, made.clone()),
+                            None => {
+                                let first = this.library.first_of_spotifys();
+                                this.library.playlists.insert(first, made.clone());
+                            }
                         }
                         for r in this.history.iter_mut().chain(&mut this.forward) {
                             if *r == Route::Playlist(temp.clone()) {

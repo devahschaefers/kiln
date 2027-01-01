@@ -62,6 +62,25 @@ impl Run {
         self.cx.run_until_parked();
     }
 
+    /// Until the app is as `is` says, while other threads (a player, a
+    /// sign-in) work on it
+    pub fn wait_for(&mut self, what: &str, is: impl Fn(&MarkifyApp) -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            self.cx.executor().advance_clock(Duration::from_millis(20));
+            self.settle();
+            // The app in the window now: a sign-in replaces it
+            let shell = self.shell.clone();
+            self.app = self.cx.update(|_, cx| shell.read(cx).app.clone());
+            if self.act(|app, _, _| is(app)) {
+                return;
+            }
+            let playing = self.act(|app, _, _| format!("{:?} playing {} error {:?}", app.now.track.as_ref().map(|t| t.name.clone()), app.now.playing, app.now.error));
+            assert!(std::time::Instant::now() < until, "timed out: {what}; {playing}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn act<R>(&mut self, act: impl FnOnce(&mut MarkifyApp, &mut Window, &mut Context<MarkifyApp>) -> R) -> R {
         let app = self.app.clone();
         self.cx.update(|window, cx| app.update(cx, |app, cx| act(app, window, cx)))
@@ -97,18 +116,24 @@ impl Run {
         self.cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
     }
 
-    /// `key`, down already, held on: as macOS tells it, then as GPUI does on
-    /// X11 (the same press again; now and then a release just before it)
+    /// `key`, down already, repeating once more: macOS says that it's held,
+    /// GPUI on X11 hands on a plain press
+    pub fn repeat(&mut self, key: &'static str) {
+        self.press(key, !cfg!(target_os = "linux"));
+    }
+
+    /// `key`, down already, held on: as macOS and Wayland tell it, then as
+    /// this system does (on X11 now and then with a release just before)
     pub fn hold(&mut self, key: &'static str) {
         for _ in 0..5 {
             self.press(key, true);
         }
         for _ in 0..5 {
-            self.press(key, false);
+            self.repeat(key);
         }
         for _ in 0..5 {
             self.let_go(key);
-            self.press(key, false);
+            self.repeat(key);
         }
     }
 
@@ -428,13 +453,13 @@ fn return_held_from_before_never_answers_a_dialog() {
     // A modifier tapped meanwhile, or another window in front, doesn't end it
     for modifier in [Modifiers::shift(), Modifiers::control(), Modifiers::alt(), Modifiers::command()] {
         run.tap(modifier);
-        run.press("enter", false);
+        run.repeat("enter");
         assert!(asks(&mut run), "{modifier:?}");
     }
     run.leave_for(Duration::from_secs(5));
     run.cx.executor().advance_clock(Duration::from_millis(700));
     for _ in 0..3 {
-        run.press("enter", false);
+        run.repeat("enter");
         run.cx.executor().advance_clock(Duration::from_secs(2));
     }
     assert!(asks(&mut run));
@@ -466,7 +491,7 @@ fn return_held_from_before_never_answers_a_dialog() {
     run.cx.simulate_input("Other");
     run.press("enter", true);
     run.let_go("enter");
-    run.press("enter", false);
+    run.repeat("enter");
     assert!(asks(&mut run));
     assert_eq!(run.page().name, page.name);
     run.release("enter");

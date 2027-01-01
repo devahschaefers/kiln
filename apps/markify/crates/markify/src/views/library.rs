@@ -242,7 +242,7 @@ impl MarkifyApp {
             LibraryTab::Albums => self.library.failed.contains(&"saved albums"),
             LibraryTab::Artists => self.library.failed.contains(&"artists"),
         };
-        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1;
+        let only_liked = tab == LibraryTab::Playlists && entries.len() == 1 + self.library.first_of_spotifys();
         let footer = if !self.library.loaded {
             vec![breathing("lib-ghost", self.ghost_grid(3, tab == LibraryTab::Artists))]
         } else if failed_here && (entries.is_empty() || only_liked) {

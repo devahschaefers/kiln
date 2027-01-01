@@ -29,7 +29,7 @@ impl WithLocalFiles {
 /// The folder's songs, as a playlist
 pub fn local_files_playlist(songs: &LocalSongs) -> Playlist {
     let tracks = songs.contents().tracks.as_ref().clone();
-    Playlist { uri: LOCAL_FILES.into(), name: "Local Files".into(), owner: "This Mac".into(), track_count: tracks.len() as u32, tracks, ..Default::default() }
+    Playlist { uri: LOCAL_FILES.into(), name: "Local Files".into(), owner: "This Mac".into(), art: Art::LocalFiles, track_count: tracks.len() as u32, tracks, ..Default::default() }
 }
 
 /// A file Spotify doesn't know can't be in Liked Songs or a playlist of

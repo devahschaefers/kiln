@@ -837,6 +837,7 @@ impl MarkifyApp {
         }
         let what = match problem {
             crate::session::Problem::RateLimited(_) => "Spotify asked to wait",
+            crate::session::Problem::SignedOut => "Signed out",
             _ => "Offline",
         };
         let ago = super::states::since(super::states::now_ms().unwrap_or(at) - at);

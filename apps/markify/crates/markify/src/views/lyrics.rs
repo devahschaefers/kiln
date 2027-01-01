@@ -49,6 +49,7 @@ use gpui_kit::*;
 use hearth::theme::*;
 use layout::Page;
 use markify_core::api::spclient::Spclient;
+use markify_core::local_files::is_local;
 use markify_core::player::{Command, Player};
 use markify_core::session::Session;
 use markify_core::{Art, Track};
@@ -724,6 +725,9 @@ impl LyricsView {
     /// moment the song changes.
     fn fetch_ahead(&mut self, track: &Track, fixture: bool, cx: &mut Context<Self>) {
         self.ahead = Some(track.uri.clone());
+        if is_local(&track.uri) {
+            return;
+        }
         // The one-track switch signs in for every fetch; not worth it here
         if std::env::var_os("MARKIFY_LYRICS_TRACK").is_some_and(|id| !id.is_empty()) {
             return;
@@ -956,6 +960,12 @@ impl LyricsView {
     }
 
     fn fetch(&mut self, track: &Track, fixture: bool, settle: f64, cx: &mut Context<Self>) {
+        // A file's name is nobody else's business: no one is asked
+        if is_local(&track.uri) {
+            self.load = Load::Missing;
+            self.page = None;
+            return;
+        }
         self.load = Load::Loading;
         self.loading_since = self.now();
         self.failures = 0;

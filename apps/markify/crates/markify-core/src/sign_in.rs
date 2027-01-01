@@ -16,7 +16,8 @@ use anyhow::{anyhow, Context, Result};
 use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use oauth2::basic::BasicClient;
-use oauth2::{AuthUrl, AuthorizationCode, ClientId, CsrfToken, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse, TokenUrl};
+pub use oauth2::PkceCodeVerifier;
+use oauth2::{AuthUrl, AuthorizationCode, ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope, TokenResponse, TokenUrl};
 use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -95,7 +96,7 @@ impl std::fmt::Display for SignInError {
     }
 }
 
-type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// Spotify's side of a sign-in (pretended in tests and fixture runs)
 pub trait Accounts: Send + Sync {
@@ -292,6 +293,58 @@ fn reply(browser: &mut TcpStream, status: &str, title: &str, text: &str) {
 pub fn same_account(a: &Path, b: &Path) -> bool {
     let name = |dir: &Path| Cache::new(Some(dir), None, None, None).ok()?.credentials()?.username.filter(|n| !n.is_empty());
     matches!((name(a), name(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// A browser and a Spotify that are neither, for fixture runs and tests.
+/// Nothing leaves this Mac.
+pub mod pretend {
+    use super::*;
+
+    /// What the browser comes back with
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum BrowserAnswer {
+        Yes,
+        No,
+        /// Nothing: its page is left open
+        None,
+    }
+
+    impl BrowserAnswer {
+        pub fn named(name: &str) -> BrowserAnswer {
+            match name {
+                "yes" => BrowserAnswer::Yes,
+                "no" => BrowserAnswer::No,
+                _ => BrowserAnswer::None,
+            }
+        }
+    }
+
+    /// Follow `page` as a browser would, straight to where it sends one back
+    pub fn visit(page: &str, answer: BrowserAnswer) -> Result<()> {
+        let url = oauth2::url::Url::parse(page)?;
+        let of = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).unwrap_or_default();
+        let port = oauth2::url::Url::parse(&of("redirect_uri"))?.port().context("no port")?;
+        let said = match answer {
+            BrowserAnswer::Yes => "code=pretend",
+            BrowserAnswer::No => "error=access_denied",
+            BrowserAnswer::None => return Ok(()),
+        };
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        write!(connection, "GET /login?{said}&state={} HTTP/1.1\r\n\r\n", of("state"))?;
+        Ok(())
+    }
+
+    /// Takes any code, and leaves a credentials file that says nothing
+    pub struct Accounts;
+
+    impl super::Accounts for Accounts {
+        fn exchange(&self, _: String, _: PkceCodeVerifier, _: String) -> Answer<'_, String> {
+            Box::pin(async { Ok(String::new()) })
+        }
+        fn log_in<'a>(&'a self, _: String, staged: &'a Path) -> Answer<'a, ()> {
+            Box::pin(async move { Ok(std::fs::write(staged.join("credentials.json"), b"{}")?) })
+        }
+    }
 }
 
 #[cfg(test)]

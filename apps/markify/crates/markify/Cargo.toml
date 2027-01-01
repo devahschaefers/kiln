@@ -34,6 +34,8 @@ gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-su
 [dev-dependencies]
 # The mirror's tests sync from the library's fake Spotify
 markify-library = { path = "../markify-library", features = ["fake"] }
+# Made-up music files
+markify-local-files = { path = "../markify-local-files", features = ["synthetic"] }
 tempfile = "3"
 
 [features]

@@ -100,9 +100,9 @@ pub struct Library {
 }
 
 impl Library {
-    /// Nothing at all came back
+    /// Nothing at all came back (Local Files doesn't come from Spotify)
     pub fn is_blank(&self) -> bool {
-        self.playlists.is_empty() && self.albums.is_empty() && self.artists.is_empty() && self.liked_count == 0
+        self.playlists.len() == self.first_of_spotifys() && self.albums.is_empty() && self.artists.is_empty() && self.liked_count == 0
     }
 }
 
@@ -183,6 +183,8 @@ pub struct MarkifyApp {
     np_cover: Option<(String, markify_macos::Artwork)>,
     np_cover_asked: Option<String>,
     pub source: Arc<dyn Source>,
+    /// The owner's own music files (local_files.rs)
+    pub local_songs: Option<markify_core::local_files::LocalSongs>,
     pub player: Player,
     pub now: PlayerState,
     /// What the account plays on another device ("Playing on Kitchen")
@@ -322,6 +324,9 @@ pub struct MarkifyApp {
     _tasks: Vec<Task<()>>,
     /// The account signed in to, until it's signed out
     pub account: Option<crate::account::Account>,
+    /// Signing in, in the browser
+    pub sign_in: crate::sign_in::SignInStep,
+    pub sign_in_means: crate::sign_in::SignInMeans,
     /// The sign-out dialog
     pub sign_out: Option<crate::account::SignOutStep>,
     /// The thread that signs out
@@ -339,7 +344,7 @@ pub struct MarkifyApp {
 impl MarkifyApp {
     pub fn new(start: Start, updates: Entity<AppUpdates>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::follow_updates(&updates, cx);
-        let Start { mode, source, player, playback, art: art_fetch, mirror, account } = start;
+        let Start { mode, source, local_songs, player, playback, art: art_fetch, mirror, account, sign_in_means } = start;
 
         // The player's worker pings this channel on every change
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -349,11 +354,13 @@ impl MarkifyApp {
         let spotify_connect = matches!(player, PlayerKind::Connect { .. });
         let player = match player {
             PlayerKind::Local(make_backend) => Player::start(make_backend, changed),
-            PlayerKind::Connect { connect, speaker } => markify_core::connect::player::start(connect, speaker, changed),
+            PlayerKind::Connect { connect, speaker, local: Some(local) } => markify_core::local_files::mixed_player::start(connect, speaker, local, changed),
+            PlayerKind::Connect { connect, speaker, local: None } => markify_core::connect::player::start(connect, speaker, changed),
         };
         // On quit, stop playback and drop the engine (a Soloist process
         // must not outlive the app)
         cx.on_app_quit(|this, cx| {
+            this.drop_sign_in();
             this.keep_speaker_volume();
             // Edits still on their way get their time while the rest stops
             let edits = this.send_last_edits(crate::account::EDITS_WAIT);
@@ -432,6 +439,7 @@ impl MarkifyApp {
             visited: Vec::new(),
             told_error: None,
             source,
+            local_songs,
             player,
             art: ArtStore::with_fetch(art_fetch),
             library: Library::default(),
@@ -500,6 +508,8 @@ impl MarkifyApp {
             fade_pump: false,
             _tasks: tasks,
             account,
+            sign_in: Default::default(),
+            sign_in_means,
             sign_out: None,
             leaving: None,
             next: None,
@@ -507,6 +517,7 @@ impl MarkifyApp {
             held_keys: crate::keys::HeldKeys::watch(window, cx),
             next_sync: None,
         };
+        app.follow_local_files(cx);
         app.load_library(cx);
         app.start_sync(cx);
         app.watch_sign_in(cx);
@@ -519,6 +530,10 @@ impl MarkifyApp {
     /// Recently played from it
     fn record_play(&mut self, uri: String, context: Option<String>, cx: &mut Context<Self>) {
         let Some(m) = self.mirror.as_ref().map(|m| m.source.clone()) else { return };
+        // Spotify has no such list, and neither has the mirror
+        if context.as_deref() == Some(markify_core::local_files::LOCAL_FILES) {
+            return;
+        }
         // An artist's liked songs go down as the artist (Home's Recently
         // played has no card for them)
         let context = context.map(|c| crate::views::pages::liked_context_artist(&c).unwrap_or(c));
@@ -778,13 +793,15 @@ impl MarkifyApp {
                 // of reach: keep the library, say so, and keep trying
                 lib.cached_since = None;
                 if lib.problem.is_none() {
-                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_))), Some(at)) = (me_problem, synced_at) {
+                    if let (Some(p @ (Problem::Offline | Problem::RateLimited(_) | Problem::SignedOut)), Some(at)) = (me_problem, synced_at) {
                         log::info!("library: showing the mirror ({})", p.title());
                         lib.problem = Some(p);
                         lib.cached_since = Some(at);
                     }
                 }
                 lib.loaded = true;
+                this.list_local_files();
+                let lib = &mut this.library;
                 let retry = lib.problem.as_ref().and_then(Problem::retry_in);
                 if outdated {
                     this.reread(cx);
@@ -976,14 +993,14 @@ impl MarkifyApp {
                 return;
             }
             Route::Playlist(uri) => {
-                let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+                let stored = self.stored_playlists();
                 // Not for ever, when Spotify has just left a change unanswered
                 let end = self.writes.unsure.then(|| std::time::Instant::now() + crate::playlist_edits::REREAD_WAIT);
                 Some(cx.background_executor().spawn(async move {
                     match markify_core::deadline::until(end, || source.playlist(&uri)) {
                         Ok(p) => Ok(Loaded::Playlist(p)),
                         // Spotify failed too: what the mirror has beats an error page
-                        Err(e) => match mirror.and_then(|m| m.stored_playlist(&uri)) {
+                        Err(e) => match stored(&uri) {
                             Some(p) => {
                                 log::warn!("page: {e:#}; showing the mirror's copy");
                                 Ok(Loaded::StalePlaylist(p, Problem::classify(&e)))
@@ -1267,7 +1284,7 @@ impl MarkifyApp {
         // The library without a synced mirror: what's in memory, at once
         let mirror = self.mirror.as_ref().map(|m| m.source.clone()).filter(|m| m.is_ready());
         if scope == SearchScope::Library && mirror.is_none() {
-            let r = local_library_search(&self.library, &query);
+            let r = self.with_local_matches(&query, local_library_search(&self.library, &query));
             let st = self.search_state_mut(scope);
             st.results = Some(Rc::new(r));
             st.loading = false;
@@ -1289,6 +1306,10 @@ impl MarkifyApp {
                 // one): the library already in memory
                 let result = result.map(|r| match r {
                     None if scope == SearchScope::Library => Some(local_library_search(&this.library, &this.lib_search.query)),
+                    r => r,
+                });
+                let result = result.map(|r| match r {
+                    Some(r) if scope == SearchScope::Library => Some(this.with_local_matches(&this.lib_search.query, r)),
                     r => r,
                 });
                 let st = this.search_state_mut(scope);
@@ -1398,7 +1419,7 @@ impl MarkifyApp {
     // Playback
 
     pub fn play_tracks(&mut self, context_uri: Option<String>, tracks: Vec<Track>, index: usize, cx: &mut Context<Self>) {
-        if !self.can_play(cx) {
+        if !self.can_play_song(tracks.get(index), cx) {
             return;
         }
         self.send(Command::PlayContext { context_uri, tracks, index });
@@ -1465,6 +1486,14 @@ impl MarkifyApp {
             SearchScope::Library => LIB_SEARCH_SONGS,
         };
         self.search_state(scope).results.as_ref().map(|r| r.tracks.iter().take(limit).cloned().collect()).unwrap_or_default()
+    }
+
+    /// The playlist on screen
+    pub fn page_playlist(&self) -> Option<&Playlist> {
+        match &self.page {
+            Page::Playlist(p) => Some(p),
+            _ => None,
+        }
     }
 
     /// The tracks the current page lists, and the context they play in
@@ -1608,6 +1637,7 @@ pub fn local_library_search(lib: &Library, query: &str) -> SearchResults {
 
 impl Drop for MarkifyApp {
     fn drop(&mut self) {
+        self.drop_sign_in();
         self.player.send(Command::Shutdown);
         // Its window closed: this goes before the quit is heard of
         if let Some(edits) = self.send_last_edits(crate::account::EDITS_WAIT) {

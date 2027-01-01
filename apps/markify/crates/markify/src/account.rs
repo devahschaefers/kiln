@@ -19,8 +19,9 @@
 //! it weakly, end with it. A database connection some late thread still
 //! holds writes to a deleted file.
 //!
-//! The signed-out window watches for a new sign-in ([`SignIn`]) and starts
-//! over with it the same way.
+//! The signed-out window signs in through the browser (sign_in.rs), watches
+//! for a sign-in made elsewhere ([`SignIn`]), and starts over with it the
+//! same way.
 
 use crate::app::{MarkifyApp, SyncRun, SyncStop};
 use crate::session::{self, Mode, Start};
@@ -69,6 +70,17 @@ impl Dirs {
         self.support.join("credentials.json")
     }
 
+    /// Which folder the owner's music files are in, if they chose one (this
+    /// Mac's, whoever is signed in)
+    pub fn local_files_folder(&self) -> PathBuf {
+        self.support.join("local-files-folder")
+    }
+
+    /// Where a sign-in under way keeps what it has until it's whole
+    pub fn staged_sign_in(&self) -> PathBuf {
+        self.support.join("signing-in")
+    }
+
     fn marker(&self) -> PathBuf {
         self.support.join("signing-out")
     }
@@ -90,7 +102,7 @@ const CACHES: [&str; 3] = ["audio", "soloist", "lyrics"];
 
 /// Delete what an account left in `dirs`. Everything is tried; the first
 /// failure is returned. What stays belongs to this install, not to the
-/// account: the speaker's volume and name, the Connect controller's id, Soloist's
+/// account: the speaker's volume and name, the Local Files folder, the Connect controller's id, Soloist's
 /// program (and its API key, in the Keychain), pathfinder's query hashes.
 pub fn clear(dirs: &Dirs) -> io::Result<()> {
     // The sign-in first: without it nothing more is fetched, whatever fails
@@ -152,6 +164,8 @@ fn named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
 /// reads the account. A sign-in made since then (Markify wasn't running to
 /// notice it) stays.
 pub fn finish_interrupted(dirs: &Dirs) {
+    // (Nor does a sign-in that never finished)
+    let _ = remove(&dirs.staged_sign_in());
     let time = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified());
     let Ok(marked) = time(dirs.marker()) else { return };
     log::info!("finishing a sign-out that was interrupted");
@@ -169,6 +183,13 @@ fn finish_with_sign_in(dirs: &Dirs) {
     }
 }
 
+/// Before a new sign-in is kept: what a sign-out couldn't delete goes
+pub fn finish_sign_out(dirs: &Dirs) {
+    if dirs.marker().exists() && clear(dirs).is_ok() {
+        let _ = std::fs::remove_file(dirs.marker());
+    }
+}
+
 /// A player nothing listens to, with nothing loaded
 fn idle_player() -> Player {
     Player::start(|sink| Box::new(SimBackend::new(sink)), || {})
@@ -179,15 +200,21 @@ pub struct Leaving {
     player: Player,
     sync: Option<SyncRun>,
     account: Account,
+    /// A new sign-in to go on with (`Dirs::staged_sign_in`), and not none
+    signed_in: Option<PathBuf>,
 }
 
 impl Leaving {
     /// End it all and delete the account's files (blocks: off the main
-    /// thread). The error is what couldn't be deleted.
+    /// thread). The error is what couldn't be deleted. With a new sign-in
+    /// to the same account, its files stay.
     pub fn run(self) -> io::Result<()> {
-        let Leaving { player, mut sync, account } = self;
+        let Leaving { player, mut sync, account, signed_in } = self;
         let Account { dirs, close } = account;
-        if let Err(e) = std::fs::create_dir_all(&dirs.support).and_then(|_| std::fs::write(dirs.marker(), b"")) {
+        let stays = signed_in.as_ref().is_some_and(|staged| markify_core::sign_in::same_account(&dirs.support, staged));
+        if stays {
+            log::info!("signed in to the same account again");
+        } else if let Err(e) = std::fs::create_dir_all(&dirs.support).and_then(|_| std::fs::write(dirs.marker(), b"")) {
             log::warn!("signing out: no marker, a crash now would leave files behind: {e}");
         }
         if let Some(run) = &sync {
@@ -205,13 +232,20 @@ impl Leaving {
         if !synced {
             log::warn!("signing out: the library sync didn't stop within {SYNC_WAIT:?}");
         }
-        clear(&dirs)?;
-        // Something still running could leave a file yet: the next launch
-        // looks again
-        if stopped && synced {
-            let _ = std::fs::remove_file(dirs.marker());
+        if !stays {
+            clear(&dirs)?;
+            // Something still running could leave a file yet: the next launch
+            // looks again
+            if stopped && synced {
+                let _ = std::fs::remove_file(dirs.marker());
+            }
         }
-        log::info!("signed out");
+        if let Some(staged) = signed_in {
+            crate::sign_in::keep(&staged, &dirs)?;
+            log::info!("signed in");
+        } else {
+            log::info!("signed out");
+        }
         Ok(())
     }
 }
@@ -260,6 +294,8 @@ pub enum SignOutStep {
     Asking,
     /// Under way: the window waits
     Leaving,
+    /// Signed in again: the run with the sign-in before is ending
+    Renewing,
 }
 
 /// What the window shows next: a run signed out, or in again
@@ -352,8 +388,9 @@ impl MarkifyApp {
         self.keep_speaker_volume();
         self.lyrics_open = false;
         cx.notify();
+        self.drop_sign_in();
         if !self.edits_under_way() {
-            return self.leave(cx);
+            return self.leave(None, cx);
         }
         self.player.send(Command::Stop);
         self.push_task(cx.spawn(async move |this, cx| {
@@ -363,7 +400,7 @@ impl MarkifyApp {
                     break;
                 }
             }
-            this.update(cx, |this, cx| this.leave(cx)).ok();
+            this.update(cx, |this, cx| this.leave(None, cx)).ok();
         }));
     }
 
@@ -374,11 +411,20 @@ impl MarkifyApp {
 
     /// The account is being left: nothing more is changed or kept for it
     pub fn is_leaving(&self) -> bool {
-        self.sign_out == Some(SignOutStep::Leaving)
+        matches!(self.sign_out, Some(SignOutStep::Leaving | SignOutStep::Renewing))
     }
 
-    /// End everything and delete the account's files, on a thread
-    fn leave(&mut self, cx: &mut Context<Self>) {
+    /// Go on with the sign-in at `staged` instead of the one there is
+    pub(crate) fn leave_for(&mut self, staged: PathBuf, cx: &mut Context<Self>) {
+        self.sign_out = Some(SignOutStep::Renewing);
+        self.keep_speaker_volume();
+        self.lyrics_open = false;
+        self.leave(Some(staged), cx);
+    }
+
+    /// End everything and delete the account's files, on a thread; then go
+    /// on signed out, or with the new sign-in at `signed_in`
+    fn leave(&mut self, signed_in: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(account) = self.account.take() else { return };
         let lost = match (self.writes.busy(), self.library.liking.is_empty()) {
             (true, _) => Some("Some playlist changes didn't reach Spotify"),
@@ -393,7 +439,8 @@ impl MarkifyApp {
         let player = std::mem::replace(&mut self.player, idle_player());
         self.now = PlayerState::default();
         self.clear_now_playing();
-        let leaving = Leaving { player, sync: self.sync.take(), account };
+        let (renewed, start_again) = (signed_in.is_some(), self.sign_in_means.start.clone());
+        let leaving = Leaving { player, sync: self.sync.take(), account, signed_in };
         self.sync_status = None;
         let (tx, rx) = futures::channel::oneshot::channel();
         let thread = std::thread::Builder::new().name("markify-sign-out".into()).spawn(move || {
@@ -406,13 +453,16 @@ impl MarkifyApp {
         self.push_task(cx.spawn(async move |this, cx| {
             let kept = match rx.await {
                 Ok(Ok(())) => None,
+                _ if renewed => Some("Couldn't sign in again".to_string()),
                 Ok(Err(e)) => Some(format!("Couldn't delete everything ({e})")),
                 Err(_) => Some("Couldn't delete everything".to_string()),
             };
             let notes: Vec<String> = lost.map(String::from).into_iter().chain(kept).collect();
             let note = (!notes.is_empty()).then(|| notes.join(". "));
             this.update(cx, |this, cx| {
-                this.next = Some(Next { start: session::signed_out(), note });
+                // (Without credentials that starts signed out, too)
+                let start = if renewed { start_again() } else { session::signed_out() };
+                this.next = Some(Next { start, note });
                 cx.notify();
             })
             .ok();
@@ -425,7 +475,7 @@ impl MarkifyApp {
     pub fn finish_leaving(&mut self, wait: Duration, cx: &mut Context<Self>) {
         if self.is_leaving() {
             // (Still waiting for edits: no longer)
-            self.leave(cx);
+            self.leave(None, cx);
         }
         let Some(thread) = self.leaving.take() else { return };
         let start = std::time::Instant::now();
@@ -447,7 +497,7 @@ impl MarkifyApp {
                 continue;
             }
             this.update(cx, |this, cx| {
-                this.next = Some(Next { start: session::start(), note: None });
+                this.next = Some(Next { start: (this.sign_in_means.start)(), note: None });
                 cx.notify();
             })
             .ok();
@@ -466,9 +516,9 @@ impl MarkifyApp {
     }
 
     pub fn render_sign_out(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let asking = self.sign_out? == SignOutStep::Asking;
+        let step = self.sign_out?;
         let title = div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK));
-        let body = if asking {
+        let body = if step == SignOutStep::Asking {
             div().child(title.child("Sign out of Spotify?")).child(
                 div()
                     .mt(px(20.))
@@ -479,7 +529,7 @@ impl MarkifyApp {
                     .child(primary_button("sign-out-confirm", "Sign out", true, Box::new(cx.listener(|this, _, _, cx| this.confirm_sign_out(cx))))),
             )
         } else {
-            div().flex().items_center().gap(px(10.)).child(spinner()).child(title.child("Signing out…"))
+            div().flex().items_center().gap(px(10.)).child(spinner()).child(title.child(if step == SignOutStep::Renewing { "Signing in…" } else { "Signing out…" }))
         };
         Some(
             Scrim::new("sign-out-backdrop")
@@ -528,7 +578,7 @@ mod tests {
         "cache/art/0a1b",
     ];
     /// And every one that isn't the account's
-    const STAYS: [&str; 6] = ["support/volume", "support/speaker-name", "support/connect-controller-id", "support/connect-controller-id-cli", "support/soloist/bin/soloist", "cache/pathfinder.json"];
+    const STAYS: [&str; 7] = ["support/volume", "support/local-files-folder", "support/speaker-name", "support/connect-controller-id", "support/connect-controller-id-cli", "support/soloist/bin/soloist", "cache/pathfinder.json"];
 
     fn fill(root: &Path) {
         for f in THEIRS.iter().chain(&STAYS) {
@@ -672,6 +722,7 @@ mod tests {
             player: idle_player(),
             sync: Some(SyncRun::new((waiting.cancel.clone(), waiting.thread), 0)),
             account: Account { dirs: dirs.clone(), close: Box::new(close) },
+            signed_in: None,
         };
         let t = Instant::now();
         leaving.run().unwrap();

@@ -3,8 +3,10 @@
 //! undo, right-click menus, drag and drop, and the queue panel's edits.
 
 use crate::app::*;
+use crate::links::artist_route;
 use crate::views::pages::{liked_by, liked_context, liked_context_artist, CardTarget};
 use gpui_kit::*;
+use markify_core::local_files::{is_local, LOCAL_FILES};
 use markify_core::player::{Command, Rename};
 use markify_core::*;
 use std::rc::Rc;
@@ -265,6 +267,9 @@ pub(crate) fn artist_liked_play(liked: &[Track], uri: &str) -> (Option<String>, 
 /// there's none)
 pub(crate) fn context_route(context: Option<&str>, album: &str) -> Route {
     let Some(u) = context else { return Route::Album(album.to_string()) };
+    if u == LOCAL_FILES {
+        return Route::Playlist(u.to_string());
+    }
     if let Some(artist) = liked_context_artist(u) {
         return Route::ArtistLiked(artist);
     }
@@ -365,15 +370,24 @@ impl MarkifyApp {
 
     /// Queue `tracks` at the front or back (or play them now), with a quiet note
     pub fn place_tracks(&mut self, tracks: Vec<Track>, placement: Placement, context: Option<String>, cx: &mut Context<Self>) {
-        let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.playable).collect();
+        let mut tracks = tracks;
+        if let Some(songs) = &self.local_songs {
+            // (A recent search, or a page's copy, may be from another time)
+            songs.resolve_all(&mut tracks);
+        }
+        let grey = tracks.first().filter(|t| !t.playable).cloned();
+        tracks.retain(|t| t.playable);
         if tracks.is_empty() {
+            if let Some(t) = grey.filter(|t| is_local(&t.uri)) {
+                self.show_toast(format!("“{}”: {}", t.name, self.why_unavailable(&t).to_lowercase()), false, cx);
+            }
             return;
         }
         let what = describe(&tracks);
         // Nothing loaded: queueing starts playing (the first queued song),
         // rather than filling a queue nothing will reach
         let starting = self.starting.is_some_and(|t| t.elapsed() < STARTING);
-        let ready = matches!(self.playback, crate::session::Playback::Ready);
+        let ready = matches!(self.playback, crate::session::Playback::Ready) || tracks.iter().any(|t| self.plays_from_file(t));
         // Something loaded (even one Markify can't show, or not yet): queue
         let start = queue_start(self.now.loaded(), starting, ready, self.now.unknown);
         if placement != Placement::Now && start == QueueStart::Defer {
@@ -488,7 +502,7 @@ impl MarkifyApp {
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         // Songs queued come first: that's what "next" promised
         if self.now.manual > 0 {
-            if self.can_play(cx) {
+            if self.can_play_song(self.now.upcoming.first().cloned().as_ref(), cx) {
                 self.send(Command::PlayQueued(0));
             }
             return;
@@ -513,7 +527,7 @@ impl MarkifyApp {
             Command::PlayContext { tracks, .. } => format!("{} alone (where it was played from isn't known)", tracks[0].uri),
             _ => "the session Spotify kept".to_string(),
         };
-        if self.can_play(cx) {
+        if self.can_play_song(self.resumes().cloned().as_ref(), cx) {
             log::info!("[resume] {how}");
             self.send(command);
         }
@@ -564,7 +578,11 @@ impl MarkifyApp {
         // The song playing, here or on another device
         let now = self.now.clone();
         let Some(t) = now.track.clone() else { return };
-        let route = context_route(now.context_uri.as_deref(), &t.album.uri);
+        let route = match context_route(now.context_uri.as_deref(), &t.album.uri) {
+            Route::Album(uri) if uri.is_empty() && self.plays_from_file(&t) => Route::Playlist(LOCAL_FILES.into()),
+            Route::Album(uri) if uri.is_empty() => return,
+            route => route,
+        };
         self.reveal = Some(t.uri);
         self.uncover(cx);
         if route == self.route && !matches!(self.page, Page::Loading) {
@@ -628,7 +646,7 @@ impl MarkifyApp {
         cx: &mut Context<Self>,
     ) {
         let source = self.source.clone();
-        let mirror = self.mirror.as_ref().map(|m| m.source.clone());
+        let stored = self.stored_playlists();
         let context = match &route {
             Route::Album(u) | Route::Artist(u) | Route::Playlist(u) => Some(u.clone()),
             _ => None,
@@ -638,7 +656,7 @@ impl MarkifyApp {
                 Route::Album(uri) => source.album(&uri).map(|a| a.tracks),
                 // As opening it does: the mirror's songs when Spotify won't refresh it
                 Route::Playlist(uri) => {
-                    or_stored(source.playlist(&uri).map(|p| p.tracks), || mirror.and_then(|m| m.stored_playlist(&uri)).map(|p| p.tracks))
+                    or_stored(source.playlist(&uri).map(|p| p.tracks), || stored(&uri).map(|p| p.tracks))
                 }
                 Route::Artist(uri) => source.artist(&uri).map(|a| a.top_tracks),
                 _ => Ok(Vec::new()),
@@ -757,7 +775,7 @@ impl MarkifyApp {
             if !album.is_empty() && self.route != Route::Album(album.clone()) {
                 entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
             }
-            for a in first.artists.iter().take(3) {
+            for a in first.artists.iter().take(3).filter(|a| artist_route(a).is_some()) {
                 let uri = a.uri.clone();
                 if self.route == Route::Artist(uri.clone()) {
                     continue;
@@ -768,9 +786,11 @@ impl MarkifyApp {
             if matches!(entries.last(), Some(MenuEntry::Separator)) {
                 entries.pop();
             }
-            entries.push(MenuEntry::Separator);
-            let uri = first.uri.clone();
-            entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+            push_separator(&mut entries);
+            entries.extend(self.song_link_entry(&first));
+            if matches!(entries.last(), Some(MenuEntry::Separator)) {
+                entries.pop();
+            }
         }
         self.show_context_menu(position, entries, cx);
     }
@@ -872,15 +892,17 @@ impl MarkifyApp {
         if !album.is_empty() && context.is_some_and(|c| c != album) {
             entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
         }
-        for a in t.artists.iter().take(3) {
+        for a in t.artists.iter().take(3).filter(|a| artist_route(a).is_some()) {
             let uri = a.uri.clone();
             let label = if t.artists.len() > 1 { format!("Go to {}", a.name) } else { "Go to artist".into() };
             entries.push(MenuEntry::Item(label, None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
         }
         // No album or artists to go to (a bare track): one divider, not two
         push_separator(&mut entries);
-        let uri = t.uri.clone();
-        entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+        entries.extend(self.song_link_entry(&t));
+        if matches!(entries.last(), Some(MenuEntry::Separator)) {
+            entries.pop();
+        }
         self.show_context_menu(position, entries, cx);
     }
 
@@ -955,6 +977,7 @@ impl MarkifyApp {
             CardTarget::Page(Route::Artist(_)) => "Go to artist",
             CardTarget::Page(Route::Album(_)) => "Go to album",
             CardTarget::Page(Route::Playlist(uri)) if uri == LIKED_SONGS => "Open Liked Songs",
+            CardTarget::Page(Route::Playlist(uri)) if uri == LOCAL_FILES => "Open Local Files",
             _ => "Open playlist",
         };
         let hint = |h: &'static str| keyed.then_some(h);
@@ -968,7 +991,7 @@ impl MarkifyApp {
         let mut entries = entries;
         if let CardTarget::Page(Route::Album(uri) | Route::Playlist(uri) | Route::Artist(uri)) = target {
             let manage = self.manage_entries(&uri);
-            if uri != LIKED_SONGS && !crate::playlist_edits::being_made(&uri) {
+            if uri != LIKED_SONGS && uri != LOCAL_FILES && !crate::playlist_edits::being_made(&uri) {
                 entries.push(MenuEntry::Item("Copy link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
             }
             if !manage.is_empty() {
@@ -1035,19 +1058,29 @@ impl MarkifyApp {
                     let album = t.album.uri.clone();
                     entries.push(MenuEntry::Item("Go to album".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Album(album.clone()), cx))));
                 }
-                if let Some(a) = t.artists.first() {
+                if let Some(a) = t.artists.first().filter(|a| artist_route(a).is_some()) {
                     let uri = a.uri.clone();
                     entries.push(MenuEntry::Item("Go to artist".into(), None, Rc::new(move |this, _, cx| this.navigate(Route::Artist(uri.clone()), cx))));
                 }
                 // As a page's row menu has it
-                let uri = t.uri.clone();
-                entries.push(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))));
+                entries.extend(self.song_link_entry(&t));
                 if matches!(entries.last(), Some(MenuEntry::Separator)) {
                     entries.pop();
                 }
             }
         }
         self.show_context_menu(position, entries, cx);
+    }
+
+    /// A song's last menu entry: its link, or where its file is. A file has
+    /// no page on Spotify, and a link would carry its name.
+    fn song_link_entry(&self, track: &Track) -> Option<MenuEntry> {
+        if is_local(&track.uri) {
+            let file = self.local_songs.as_ref()?.file(&track.uri)?;
+            return Some(MenuEntry::Item("Show in Finder".into(), None, Rc::new(move |_, _, cx| cx.reveal_path(&file))));
+        }
+        let uri = track.uri.clone();
+        Some(MenuEntry::Item("Copy song link".into(), None, Rc::new(move |this, _, cx| this.copy_link(&uri, cx))))
     }
 
     /// Put a song's (album's, playlist's, artist's) open.spotify.com link on the clipboard
@@ -1058,16 +1091,8 @@ impl MarkifyApp {
         self.show_toast("Link copied".into(), false, cx);
     }
 
-    /// Copy librespot's sign-in command for this Mac. Markify never starts
-    /// a sign-in itself; the owner runs it in Terminal.
-    pub fn copy_sign_in(&mut self, cx: &mut Context<Self>) {
-        let dir = markify_core::session::support_dir();
-        cx.write_to_clipboard(ClipboardItem::new_string(format!("librespot --enable-oauth --system-cache \"{}\"", dir.display())));
-        self.show_toast("Sign-in command copied".into(), false, cx);
-    }
-
     pub fn play_upcoming(&mut self, i: usize, cx: &mut Context<Self>) {
-        if !self.can_play(cx) {
+        if !self.can_play_song(self.now.upcoming.get(i).cloned().as_ref(), cx) {
             return;
         }
         self.send(Command::PlayQueued(i));

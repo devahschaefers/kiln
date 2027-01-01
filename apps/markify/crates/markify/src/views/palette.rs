@@ -14,6 +14,7 @@ use hearth::px;
 use hearth::theme::*;
 use hearth::widgets::*;
 use kiln_ui::{ModalPanel, Scrim};
+use markify_core::local_files::LOCAL_FILES;
 use markify_core::player::Command;
 use markify_core::queue::Repeat;
 use markify_core::*;
@@ -284,8 +285,12 @@ impl MarkifyApp {
         if self.signed_out().is_none() {
             out.push(cmd("icons/plus.svg", "New playlist", Some("⌘N"), Rc::new(|this, w, cx| this.new_playlist_dialog(Vec::new(), w, cx))));
         }
+        if self.local_songs.is_some() {
+            out.push(cmd("icons/folder.svg", "Choose Local Files folder…", None, Rc::new(|this, _, cx| this.choose_local_folder(cx))));
+            out.push(cmd("icons/refresh-cw.svg", "Rescan Local Files", None, Rc::new(|this, _, cx| this.rescan_local_files(cx))));
+        }
         // The page's playlist, when the owner made it
-        if let Page::Playlist(p) = &self.page {
+        if let Some(p) = self.page_playlist().filter(|p| p.owned) {
             for entry in self.manage_entries(&p.uri) {
                 if let MenuEntry::Item(verb, hint, run) = entry {
                     let icon = if verb.starts_with("Delete") { "icons/x.svg" } else { "icons/ellipsis.svg" };
@@ -378,22 +383,31 @@ impl MarkifyApp {
         for a in &self.library.artists {
             out.push(collection("Artist", a.name.clone(), None, Some(a.art.clone()), Route::Artist(a.uri.clone())));
         }
+        let song = |t: &Track, run: MenuAction| PaletteItem {
+            kind: "Song",
+            icon: "",
+            title: t.name.clone(),
+            subtitle: Some(t.artist_names()),
+            hint: None,
+            art: Some(t.album.art.clone()),
+            route: None,
+            track: Some(t.clone()),
+            run,
+        };
         // Liked songs: local, so instant. ↩ plays Liked Songs from that song
         for (i, t) in self.library.liked.iter().enumerate() {
-            out.push(PaletteItem {
-                kind: "Song",
-                icon: "",
-                title: t.name.clone(),
-                subtitle: Some(t.artist_names()),
-                hint: None,
-                art: Some(t.album.art.clone()),
-                route: None,
-                track: Some(t.clone()),
-                run: Rc::new(move |this, _, cx| {
-                    let liked = this.library.liked.clone();
-                    this.play_tracks(Some(LIKED_SONGS.into()), liked, i, cx);
-                }),
-            });
+            out.push(song(t, Rc::new(move |this, _, cx| {
+                let liked = this.library.liked.clone();
+                this.play_tracks(Some(LIKED_SONGS.into()), liked, i, cx);
+            })));
+        }
+        // And the owner's files, in Local Files
+        if let Some(songs) = &self.local_songs {
+            let files = songs.contents().tracks;
+            for (i, t) in files.iter().enumerate() {
+                let files = files.clone();
+                out.push(song(t, Rc::new(move |this, _, cx| this.play_tracks(Some(LOCAL_FILES.into()), files.to_vec(), i, cx))));
+            }
         }
         out
     }

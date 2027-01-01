@@ -8,6 +8,7 @@
 use crate::app::MarkifyApp;
 use markify_core::connect::cluster::DeviceKind;
 use markify_core::connect::Connect;
+use markify_core::local_files::is_local;
 use markify_core::player::DeviceChoice;
 
 impl MarkifyApp {
@@ -19,15 +20,15 @@ impl MarkifyApp {
     /// Whether a media key (AirPods, Control Center) may act: only on
     /// Markify's own playback. Another device's song, or nothing playing
     /// anywhere, stays as it is (a pair of AirPods connecting mustn't take
-    /// the account's playback over). The local player (fixture runs) has no
-    /// devices: the keys act on it.
+    /// the account's playback over). A local song plays without any device,
+    /// and the simulated player (fixture runs) has none: the keys act on them.
     pub fn media_keys_reach(&self) -> bool {
         match &self.now.device {
             // Markify's own device, and it has played in this session: a
             // Markify paused since before (AirPods connecting send Play)
             // stays as it is
             Some(d) => d.ours && self.now.here,
-            None => !self.spotify_connect,
+            None => !self.spotify_connect || (self.now.here && self.now.track.as_ref().is_some_and(|t| is_local(&t.uri))),
         }
     }
 }

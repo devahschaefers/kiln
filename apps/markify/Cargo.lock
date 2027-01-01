@@ -4594,6 +4594,7 @@ dependencies = [
  "log",
  "markify-core",
  "markify-library",
+ "markify-local-files",
  "markify-lyrics",
  "markify-macos",
  "serde",
