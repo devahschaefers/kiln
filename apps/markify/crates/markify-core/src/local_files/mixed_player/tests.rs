@@ -182,6 +182,16 @@ impl Rig {
         self.sounded.lock().unwrap().clone()
     }
 
+    /// What sounded is `want` (the last of it may only just have begun)
+    fn wait_sounded<S: AsRef<str>>(&self, want: &[S]) {
+        let want: Vec<&str> = want.iter().map(|n| n.as_ref()).collect();
+        let until = Instant::now() + Duration::from_secs(1);
+        while self.sounded() != want {
+            assert!(Instant::now() < until, "{:?} sounded, not {want:?}", self.sounded());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn endpoints(&self) -> Vec<String> {
         self.fake.commands().into_iter().map(|(c, _)| c).collect()
     }
@@ -222,7 +232,7 @@ fn a_mixed_playlist_plays_through_on_this_mac() {
     // At the end the last song stays, paused at its start
     let s = rig.wait(|s| !s.playing);
     assert_eq!((name(&s.track.as_ref().unwrap().uri).as_str(), s.position_ms()), ("3", 0));
-    assert_eq!(rig.sounded(), ["a", "b", "1", "2", "c", "3"], "each once, in order, and nothing of autoplay's");
+    rig.wait_sounded(&["a", "b", "1", "2", "c", "3"]);
     // … and plays again
     rig.player.send(Command::Play);
     rig.wait_playing("3");
@@ -236,7 +246,7 @@ fn after_a_last_spotify_song_autoplay_goes_on_as_ever() {
     rig.wait_playing("a");
     let s = rig.wait(|s| s.is_current("spotify:track:x") && s.playing);
     assert!(s.device.is_some_and(|d| d.ours));
-    assert_eq!(rig.sounded(), ["1", "a", "x"]);
+    rig.wait_sounded(&["1", "a", "x"]);
 }
 
 #[test]
@@ -340,7 +350,7 @@ fn shuffle_plays_everything_once() {
     for n in &due[1..] {
         rig.wait_playing(n);
     }
-    assert_eq!(rig.sounded(), due, "in the order the queue showed");
+    rig.wait_sounded(&due);
     due.sort();
     assert_eq!(due, ["1", "2", "3", "a", "b", "c"]);
 }
@@ -365,7 +375,7 @@ fn the_queue_can_be_edited_and_undone_while_spotify_plays() {
     for n in ["2", "d", "b", "1"] {
         rig.wait_playing(n);
     }
-    assert_eq!(rig.sounded(), ["a", "2", "d", "b", "1"]);
+    rig.wait_sounded(&["a", "2", "d", "b", "1"]);
 }
 
 #[test]
@@ -383,7 +393,7 @@ fn a_file_joins_what_spotify_plays_here() {
     assert_eq!(names(&s), ["1", "b", "c"]);
     assert_eq!(rig.endpoints(), ["play"], "the song playing isn't interrupted");
     rig.wait_playing("c");
-    assert_eq!(rig.sounded(), ["a", "1", "b", "c"]);
+    rig.wait_sounded(&["a", "1", "b", "c"]);
 }
 
 #[test]
@@ -443,7 +453,7 @@ fn a_phone_that_starts_playing_ends_a_file_and_is_not_touched() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(rig.fake.is_playing());
     assert_eq!(rig.endpoints(), Vec::<String>::new());
-    assert_eq!(rig.sounded(), ["1"], "the file stopped");
+    rig.wait_sounded(&["1"]);
 }
 
 #[test]
@@ -549,7 +559,7 @@ fn a_list_left_in_the_middle_goes_on_with_its_files() {
     rig.wait_playing("a");
     rig.wait_playing("1");
     rig.wait_playing("b");
-    assert_eq!(rig.sounded(), ["a", "1", "b"]);
+    rig.wait_sounded(&["a", "1", "b"]);
 }
 
 #[test]

@@ -127,6 +127,8 @@ struct Session {
     /// Songs this session had the speaker play, or found lined up on it
     sent: HashSet<String>,
     last_sent: Option<Instant>,
+    /// When a song that came late was last paused
+    silenced: Option<Instant>,
     /// Local songs in a row that couldn't be played
     failures: usize,
 }
@@ -165,7 +167,7 @@ impl Session {
     fn new(mut queue: Queue, shuffle: bool, repeat: Repeat) -> Session {
         queue.shuffle = shuffle;
         queue.repeat = repeat;
-        Session { queue, undo: Vec::new(), stage: Stage::Held { position_ms: 0 }, sent: HashSet::new(), last_sent: None, failures: 0 }
+        Session { queue, undo: Vec::new(), stage: Stage::Held { position_ms: 0 }, sent: HashSet::new(), last_sent: None, silenced: None, failures: 0 }
     }
 
     fn current(&self) -> Option<&Track> {
@@ -230,8 +232,9 @@ impl Worker {
         match &session.stage {
             Stage::Starting(_) | Stage::Silencing { .. } => SOON,
             Stage::OnSpeaker { paused: false, .. } => {
-                let s = self.spotify.state();
-                let left = s.track.as_ref().map_or(0, |t| (t.duration_ms as u32).saturating_sub(s.position_ms()));
+                let snap = self.connect.snapshot();
+                let duration = snap.cluster.as_ref().and_then(|c| c.active_playback()).map_or(0, |p| p.duration_ms.max(0) as u32);
+                let left = duration.saturating_sub(self.spotify.state().position_ms());
                 Duration::from_millis(u64::from(left.saturating_sub(BEFORE_THE_END))).clamp(Duration::from_millis(15), SELDOM)
             }
             _ => SELDOM,
@@ -279,8 +282,10 @@ impl Worker {
             Stage::Held { .. } | Stage::Local { .. } => {
                 let Some(s) = running else { return false };
                 if session.is_late_arrival(s.uri()) {
-                    self.spotify.send(Command::SilenceSpeaker { restart: false });
-                    session.last_sent = None;
+                    if session.silenced.is_none_or(|at| at.elapsed() >= ASK_AGAIN) {
+                        session.silenced = Some(Instant::now());
+                        self.spotify.send(Command::SilenceSpeaker { restart: false });
+                    }
                     return false;
                 }
                 // The pause may not show yet: its song isn't a new one
